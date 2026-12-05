@@ -257,4 +257,3 @@ private struct AniListSetupView: View {
         }.cloudPanel()
     }
 }
-

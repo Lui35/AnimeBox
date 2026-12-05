@@ -11,7 +11,9 @@ final class PlaybackUITests: XCTestCase {
         open.tap()
         let settings = app.buttons["Playback settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 15), app.debugDescription)
-        settings.tap(); app.buttons["Audio"].tap()
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Audio"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["Audio"].tap()
         XCTAssertTrue(app.buttons["English"].waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["English"].tap()
         settings.tap(); app.buttons["Subtitles"].tap()

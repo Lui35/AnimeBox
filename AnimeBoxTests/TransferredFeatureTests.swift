@@ -1236,4 +1236,3 @@ private final class WatchResearchFixtureProtocol: URLProtocol {
     }
     override func stopLoading() {}
 }
-

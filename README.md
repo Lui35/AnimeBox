@@ -2,7 +2,7 @@
 
 A separate native iPhone/iPad anime app built from Anime Cloud’s SwiftUI interface and integrated player. Anime Cloud is a read-only reference; this repository contains its own source copy, local Anime4K package, data and release tooling.
 
-[Feature-transfer plan](docs/FEATURE_TRANSFER_PLAN.md) · [Validation and limits](docs/VALIDATION.md)
+[Feature-transfer plan](docs/FEATURE_TRANSFER_PLAN.md) · [Interface baseline](docs/INTERFACE_BASELINE.md) · [Validation and limits](docs/VALIDATION.md)
 
 ## Run
 
@@ -65,6 +65,6 @@ python3 Scripts/generate-source.py Build/Unsigned/AnimeBox-unsigned.ipa \
   v0.1.0 Build/Unsigned/source.json --repository Lui35/AnimeBox
 ```
 
-After a versioned release is published, the feed is `https://github.com/Lui35/AnimeBox/releases/latest/download/source.json`. Publishing a `vX.Y.Z` tag triggers the release workflow. An unsigned IPA requires LiveContainer or another compatible signing/install tool.
+**Store source:** [Add AnimeBox to your store](https://github.com/Lui35/AnimeBox/releases/latest/download/source.json). Copy this source URL into LiveContainer, AltStore or SideStore’s source list: `https://github.com/Lui35/AnimeBox/releases/latest/download/source.json`. Publishing a `vX.Y.Z` tag triggers the release workflow. An unsigned IPA requires LiveContainer or another compatible signing/install tool.
 
 The vendored Anime4K package retains its [license](ThirdParty/anime4k-metal/LICENSE) and [third-party notices](ThirdParty/anime4k-metal/THIRD-PARTY.md).

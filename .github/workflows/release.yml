@@ -32,6 +32,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "Build/Unsigned/$IPA_NAME" "Build/Unsigned/$IPA_NAME.sha256" Build/Unsigned/source.json Build/Unsigned/AnimeBox-HomePC.zip Build/Unsigned/AnimeBox-HomePC.zip.sha256 --verify-tag --generate-notes --title "AnimeBox $GITHUB_REF_NAME"
+          notes_args=(--generate-notes)
+          if [[ -f "docs/releases/$GITHUB_REF_NAME.md" ]]; then notes_args=(--notes-file "docs/releases/$GITHUB_REF_NAME.md"); fi
+          assets=("Build/Unsigned/$IPA_NAME" "Build/Unsigned/$IPA_NAME.sha256" Build/Unsigned/source.json Build/Unsigned/AnimeBox-HomePC.zip Build/Unsigned/AnimeBox-HomePC.zip.sha256)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag "${notes_args[@]}" --title "AnimeBox $GITHUB_REF_NAME"
+          fi
           gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > /tmp/assets
-          for name in "$IPA_NAME" "$IPA_NAME.sha256" source.json AnimeBox-HomePC.zip; do grep -Fxq "$name" /tmp/assets; done
+          for name in "$IPA_NAME" "$IPA_NAME.sha256" source.json AnimeBox-HomePC.zip AnimeBox-HomePC.zip.sha256; do grep -Fxq "$name" /tmp/assets; done

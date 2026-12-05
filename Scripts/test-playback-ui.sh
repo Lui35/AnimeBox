@@ -8,7 +8,7 @@ test_root=$(mktemp -d "${TMPDIR:-/tmp}/animebox-playback-ui.XXXXXX")
 fixture_pid=''
 cleanup() {
     if [[ -n "$fixture_pid" ]]; then kill -INT "$fixture_pid" 2>/dev/null || true; fi
-    # Retain logs/results for review, but remove the disposable source copy.
+    # Retain the disposable source copy and results for review.
 }
 trap cleanup EXIT
 trap 'exit 130' INT
