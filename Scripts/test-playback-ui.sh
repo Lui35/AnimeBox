@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# PLAYBACK_FIXTURE_PYTHON=/path/to/venv/bin/python Scripts/test-playback-ui.sh SIMULATOR_UDID
+set -euo pipefail
+cd "$(dirname "$0")/.."
+simulator_id=${1:?Provide a simulator UDID}
+fixture_python=${PLAYBACK_FIXTURE_PYTHON:-python3}
+test_root=$(mktemp -d "${TMPDIR:-/tmp}/animebox-playback-ui.XXXXXX")
+fixture_pid=''
+cleanup() {
+    if [[ -n "$fixture_pid" ]]; then kill -INT "$fixture_pid" 2>/dev/null || true; fi
+    # Retain logs/results for review, but remove the disposable source copy.
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+"$fixture_python" - "$test_root" <<'PY'
+from pathlib import Path
+import shutil,sys
+root=Path(sys.argv[1])
+for name in ['AnimeBox','AnimeBoxTests','ThirdParty','Companion']:
+    shutil.copytree(name,root/name,ignore=shutil.ignore_patterns('.build','.swiftpm','__pycache__','graphify-out'))
+shutil.copyfile('project.yml',root/'project.yml')
+shutil.copyfile('Scripts/PlaybackUI/PlaybackFixture.swift',root/'AnimeBox/PlaybackFixture.swift')
+(root/'PlaybackUITests').mkdir()
+shutil.copyfile('Scripts/PlaybackUI/PlaybackUITests.swift',root/'PlaybackUITests/PlaybackUITests.swift')
+p=root/'project.yml';s=p.read_text().replace('PRODUCT_BUNDLE_IDENTIFIER: com.alilui.animebox\n','PRODUCT_BUNDLE_IDENTIFIER: com.alilui.animebox.playback.fixture\n').replace('        - AnimeBoxTests\n','        - AnimeBoxTests\n        - PlaybackUITests\n')
+s+='''
+  PlaybackUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [PlaybackUITests]
+    dependencies:
+      - target: AnimeBox
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.alilui.animebox.playback.uitests
+        GENERATE_INFOPLIST_FILE: YES
+''';p.write_text(s)
+p=root/'AnimeBox/AnimeBoxApp.swift';s=p.read_text();a=s.index('        WindowGroup {');b=s.index('\n    }\n}',a)
+s=s[:a]+'        WindowGroup { PlaybackFixture() }'+s[b:];p.write_text(s)
+PY
+"$fixture_python" -c 'import runpy,signal,sys;sys.path.insert(0,"Companion");signal.signal(signal.SIGINT,signal.default_int_handler);runpy.run_path("Companion/integration_fixture.py",run_name="__main__")' --tracks-ui > "$test_root/fixture.log" 2>&1 &
+fixture_pid=$!
+for ((attempt=0; attempt<30; attempt++)); do
+    if rg -q 'Local simulator fixture ready' "$test_root/fixture.log"; then break; fi
+    if ! kill -0 "$fixture_pid" 2>/dev/null; then cat "$test_root/fixture.log"; exit 1; fi
+    sleep 1
+done
+cd "$test_root"
+xcodegen generate
+printf 'Playback test artifacts: %s\n' "$test_root"
+xcodebuild test -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$simulator_id" -parallel-testing-enabled NO -derivedDataPath DerivedData -resultBundlePath Playback.xcresult -skipPackagePluginValidation -only-testing:PlaybackUITests

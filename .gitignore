@@ -1,0 +1,10 @@
+Build/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.xcuserstate
+xcuserdata/
+__pycache__/
+.build/
+graphify-out/

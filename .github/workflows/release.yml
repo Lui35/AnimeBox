@@ -1,0 +1,37 @@
+name: AnimeBox unsigned release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate version tag
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Run against a vX.Y.Z tag'; exit 1; }
+          echo "MARKETING_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "IPA_NAME=AnimeBox-${GITHUB_REF_NAME}-unsigned.ipa" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+      - name: Prepare tools
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Package application and independent feed
+        run: |
+          Scripts/build-unsigned-ipa.sh
+          python3 Scripts/test-generate-source.py
+          python3 Scripts/generate-source.py "Build/Unsigned/$IPA_NAME" "$GITHUB_REF_NAME" Build/Unsigned/source.json --repository "$GITHUB_REPOSITORY"
+          (cd Build/Unsigned && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
+          python3 Scripts/package-companion.py Build/Unsigned/AnimeBox-HomePC.zip
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "Build/Unsigned/$IPA_NAME" "Build/Unsigned/$IPA_NAME.sha256" Build/Unsigned/source.json Build/Unsigned/AnimeBox-HomePC.zip Build/Unsigned/AnimeBox-HomePC.zip.sha256 --verify-tag --generate-notes --title "AnimeBox $GITHUB_REF_NAME"
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > /tmp/assets
+          for name in "$IPA_NAME" "$IPA_NAME.sha256" source.json AnimeBox-HomePC.zip; do grep -Fxq "$name" /tmp/assets; done
