@@ -12,9 +12,9 @@ struct RootView: View {
                 .tag(2).tabItem { Label("Plans", systemImage: "list.number") }
             LibraryView(store: model.library, isActive: selectedTab == 3)
                 .tag(3).tabItem { Label("Library", systemImage: "rectangle.stack.fill") }
-            ProfileView().tag(4).tabItem { Label("You", systemImage: "person.crop.circle") }
+            ProfileView().tag(4).tabItem { Label("Settings", systemImage: "gearshape.fill") }
         }
-        .tint(CloudTheme.cyan)
+        .tint(CloudTheme.amber)
         .alert(item: $model.message) { message in
             Alert(title: Text(message.title), message: Text(message.detail), dismissButton: .default(Text("OK")))
         }

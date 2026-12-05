@@ -8,3 +8,6 @@ xcuserdata/
 __pycache__/
 .build/
 graphify-out/
+
+ThirdParty/gm-player/build/
+ThirdParty/gm-player/Packages/GMPlayerKit/Frameworks/

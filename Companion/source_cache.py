@@ -1,4 +1,4 @@
-"""Read-through MP4 byte cache. FFmpeg receives only a private loopback URL."""
+"""Read-through MP4/MKV byte cache. FFmpeg receives only a private loopback URL."""
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 import contextlib
 import json
@@ -38,8 +38,9 @@ class SourceCache:
             self.total = int(match[1])
             if not 8 < self.total <= max_bytes:
                 raise ValueError('Video exceeds the 1 GiB source limit.')
-            if response.read(8)[4:8] != b'ftyp':
-                raise ValueError('Video is not a direct MP4.')
+            signature = response.read(8)
+            if signature[4:8] != b'ftyp' and signature[:4] != b'\x1a\x45\xdf\xa3':
+                raise ValueError('Video must be a direct MP4 or MKV.')
             validator = response.getheader('ETag')
             if not validator or validator.startswith('W/'):
                 validator = response.getheader('Last-Modified')

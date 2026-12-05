@@ -632,6 +632,7 @@ struct PlayerSheet: View {
     @ObservedObject var progressStore: PlaybackProgressStore
     @State private var episode: Episode
     @State private var player: AVPlayer?
+    @State private var matroskaPlayback: MatroskaPlayback?
     @StateObject private var tracks = PlaybackTracks()
     @State private var pcAudioTracks: [HomePCTrack] = []
     @State private var pcSubtitleTracks: [HomePCTrack] = []
@@ -1044,7 +1045,7 @@ struct PlayerSheet: View {
     @MainActor
     private func createPCSession() async throws -> HomePCPlayback {
         guard let pairing = HomePCSettings.shared.pairing else {
-            throw HomePCError.message("Pair a PC in You → Home PC enhancement first.")
+            throw HomePCError.message("Pair a PC in Settings → Home PC enhancement first.")
         }
         let resolution = HomePCSettings.shared.resolution
         let cacheKey = "homePC.releaseCache." + episode.id
@@ -1141,7 +1142,13 @@ struct PlayerSheet: View {
             }
             let headers = usesHomePC || url.isFileURL ? [:] : (selectedSource?.headers ?? [:])
             guard headers.isEmpty else { throw APIError.message("This source requires custom media headers. Choose a proxied TorBox MP4/HLS source in AIOStreams.") }
-            let asset = AVURLAsset(url: url)
+            let asset: AVURLAsset
+            if MatroskaPlayback.isMatroska(url, filename: selectedSource?.filename) {
+                let remux = try await MatroskaPlayback.prepare(url)
+                guard requestIsCurrent(requestID) else { return }
+                matroskaPlayback = remux
+                asset = remux.asset
+            } else { asset = AVURLAsset(url: url) }
             async let loadedDuration = try? asset.load(.duration)
             guard try await asset.load(.isPlayable) else { throw PlaybackPresentationError.notPlayable }
             let seconds = await loadedDuration?.seconds ?? 0
@@ -1419,6 +1426,7 @@ struct PlayerSheet: View {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         self.endObserver = nil
         self.player = nil
+        matroskaPlayback = nil
         if deactivateAudio {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }

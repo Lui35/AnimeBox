@@ -605,7 +605,7 @@ final class AnimeBoxTests: XCTestCase {
         XCTAssertEqual(AniListStatus.current.libraryCategory, .watchingNow)
         XCTAssertEqual(AniListStatus.planning.libraryCategory, .watchLater)
         XCTAssertEqual(AniListStatus.completed.libraryCategory, .watched)
-        XCTAssertNil(AniListStatus.dropped.libraryCategory)
+        XCTAssertEqual(AniListStatus.dropped.libraryCategory, .dropped)
         XCTAssertEqual(AniListSyncManager.normalizedTitle("Frieren: Beyond Journey’s End"), "frierenbeyondjourneysend")
     }
 

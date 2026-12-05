@@ -4,7 +4,7 @@ import Foundation
 import Security
 import UIKit
 
-enum AniListStatus: String, Codable, Sendable {
+enum AniListStatus: String, Codable, CaseIterable, Sendable {
     case current = "CURRENT"
     case planning = "PLANNING"
     case completed = "COMPLETED"
@@ -14,10 +14,12 @@ enum AniListStatus: String, Codable, Sendable {
 
     var libraryCategory: LibraryCategory? {
         switch self {
-        case .current, .repeating: .watchingNow
-        case .planning, .paused: .watchLater
+        case .current: .watchingNow
+        case .repeating: .rewatching
+        case .planning: .watchLater
+        case .paused: .paused
         case .completed: .watched
-        case .dropped: nil
+        case .dropped: .dropped
         }
     }
 }
@@ -29,6 +31,9 @@ extension LibraryCategory {
         case .watchLater: .planning
         case .watched: .completed
         case .favorites: nil
+        case .paused: .paused
+        case .dropped: .dropped
+        case .rewatching: .repeating
         }
     }
 }
@@ -36,6 +41,11 @@ extension LibraryCategory {
 struct AniListAccount: Codable, Hashable, Sendable {
     var id: Int
     var name: String
+    struct ListOptions: Codable, Hashable, Sendable {
+        struct AnimeOptions: Codable, Hashable, Sendable { var customLists: [String]? }
+        var animeList: AnimeOptions?
+    }
+    var mediaListOptions: ListOptions? = nil
 }
 
 struct AniListMediaTitle: Codable, Hashable, Sendable {
@@ -58,10 +68,18 @@ struct AniListMedia: Codable, Identifiable, Hashable, Sendable {
     struct Cover: Codable, Hashable, Sendable { var large: String? }
     var coverImage: Cover? = nil
     var status: String? = nil
+    var episodes: Int? = nil
+    var format: String? = nil
+    var genres: [String]? = nil
+    var popularity: Int? = nil
+    var isFavourite: Bool? = nil
     var anime: Anime {
-        Anime(id: String(id), name: title.english ?? title.romaji ?? title.native ?? "Anime #\(id)",
+        var value = Anime(id: String(id), name: title.english ?? title.romaji ?? title.native ?? "Anime #\(id)",
             image: coverImage?.large, status: status == "FINISHED" ? "Completed" : (status == "RELEASING" ? "Ongoing" : nil),
             year: startDate?.year.map(String.init))
+        value.titleEnglish = title.english; value.titleRomaji = title.romaji; value.titleNative = title.native
+        value.totalEpisodes = episodes; value.format = format; value.genres = genres; value.popularity = popularity; value.airingStatus = status
+        return value
     }
 }
 
@@ -71,6 +89,37 @@ struct AniListEntry: Codable, Hashable, Sendable {
     var status: AniListStatus?
     var progress: Int?
     var media: AniListMedia
+    var score100: Double? = nil
+    var repeatCount: Int? = nil
+    var priority: Int? = nil
+    var notes: String? = nil
+    var isPrivate: Bool? = nil
+    var hiddenFromStatusLists: Bool? = nil
+    var customLists: ListLabels? = nil
+    var startedAt: ListDate? = nil
+    var completedAt: ListDate? = nil
+    var createdAt: Int? = nil
+    var updatedAt: Int? = nil
+
+    var details: ListEntryDetails {
+        var value = ListEntryDetails()
+        value.score = min(100, max(0, Int((score100 ?? 0).rounded())))
+        value.notes = notes ?? ""; value.repeatCount = repeatCount ?? 0; value.priority = priority ?? 0
+        value.isPrivate = isPrivate ?? false; value.hiddenFromStatusLists = hiddenFromStatusLists ?? false
+        value.customLists = customLists?.names ?? []; value.startedAt = startedAt ?? .init(); value.completedAt = completedAt ?? .init()
+        value.createdAt = createdAt; value.updatedAt = updatedAt
+        return value
+    }
+}
+
+struct ListLabels: Codable, Hashable, Sendable {
+    var names: [String]
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let map = try? value.decode([String: Bool].self) { names = map.filter(\.value).map(\.key).sorted() }
+        else { names = try value.decode([String].self) }
+    }
+    func encode(to encoder: Encoder) throws { var value = encoder.singleValueContainer(); try value.encode(names) }
 }
 
 struct AniListClient: Sendable {
@@ -84,7 +133,7 @@ struct AniListClient: Sendable {
     func viewer(token: String) async throws -> AniListAccount {
         struct DataShape: Decodable { var Viewer: AniListAccount }
         let result: DataShape = try await request(
-            query: "query { Viewer { id name } }",
+            query: "query { Viewer { id name mediaListOptions { animeList { customLists } } } }",
             variables: [:],
             token: token
         )
@@ -104,8 +153,9 @@ struct AniListClient: Sendable {
           MediaListCollection(userId: $userId, type: ANIME) {
             lists {
               entries {
-                id mediaId status progress
-                media { id idMal title { romaji english native } startDate { year } coverImage { large } status }
+                id mediaId status progress score100: score(format: POINT_100) repeatCount: repeat priority notes
+                isPrivate: private hiddenFromStatusLists customLists startedAt { year month day } completedAt { year month day } createdAt updatedAt
+                media { id idMal title { romaji english native } startDate { year } coverImage { large } status episodes format genres popularity isFavourite }
               }
             }
           }
@@ -135,7 +185,7 @@ struct AniListClient: Sendable {
         query ($search: String!) {
           Page(page: 1, perPage: 8) {
             media(search: $search, type: ANIME) {
-              id idMal title { romaji english native } startDate { year } coverImage { large } status
+              id idMal title { romaji english native } startDate { year } coverImage { large } status episodes format genres popularity isFavourite
             }
           }
         }
@@ -147,7 +197,7 @@ struct AniListClient: Sendable {
     func media(id: Int) async throws -> AniListMedia {
         struct DataShape: Decodable { var Media: AniListMedia }
         let result: DataShape = try await request(
-            query: "query ($id: Int!) { Media(id: $id, type: ANIME) { id idMal title { romaji english native } startDate { year } coverImage { large } status } }",
+            query: "query ($id: Int!) { Media(id: $id, type: ANIME) { id idMal title { romaji english native } startDate { year } coverImage { large } status episodes format genres popularity isFavourite } }",
             variables: ["id": id], token: "")
         return result.Media
     }
@@ -165,6 +215,65 @@ struct AniListClient: Sendable {
         var variables: [String: Any] = ["mediaId": mediaID, "status": status.rawValue]
         if let progress { variables["progress"] = progress }
         let _: DataShape = try await request(query: query, variables: variables, token: token)
+    }
+
+    func favorites(token: String) async throws -> [AniListMedia] {
+        struct Shape: Decodable {
+            struct ViewerShape: Decodable {
+                struct Favorites: Decodable {
+                    struct Connection: Decodable { struct PageInfo: Decodable { var hasNextPage: Bool }; var nodes: [AniListMedia]; var pageInfo: PageInfo }
+                    var anime: Connection
+                }
+                var favourites: Favorites
+            }
+            var Viewer: ViewerShape
+        }
+        var page = 1; var values: [AniListMedia] = []
+        while true {
+            let result: Shape = try await request(query: """
+            query ($page: Int!) { Viewer { favourites { anime(page: $page, perPage: 50) {
+              pageInfo { hasNextPage } nodes { id idMal title { romaji english native } startDate { year } coverImage { large } status episodes format genres popularity isFavourite }
+            } } } }
+            """, variables: ["page": page], token: token)
+            values += result.Viewer.favourites.anime.nodes
+            guard result.Viewer.favourites.anime.pageInfo.hasNextPage else { return values }
+            page += 1
+        }
+    }
+
+    func createCustomLists(_ names: [String], token: String) async throws {
+        struct Shape: Decodable { struct User: Decodable { var id: Int }; var UpdateUser: User }
+        let _: Shape = try await request(query: "mutation ($lists: [String]) { UpdateUser(animeListOptions: {customLists: $lists}) { id } }", variables: ["lists": names], token: token)
+    }
+
+    func toggleFavorite(mediaID: Int, token: String) async throws {
+        struct Shape: Decodable { struct Favorites: Decodable { struct Connection: Decodable { var nodes: [ID] }; struct ID: Decodable { var id: Int }; var anime: Connection }; var ToggleFavourite: Favorites }
+        let _: Shape = try await request(query: "mutation ($id: Int!) { ToggleFavourite(animeId: $id) { anime { nodes { id } } } }", variables: ["id": mediaID], token: token)
+    }
+
+    func saveEntry(mediaID: Int, current: AniListLocalState, previous: AniListLocalState?, token: String) async throws {
+        // Favorite-only changes must not clear the list entry’s notes, dates or ratings.
+        guard current.status != nil else { return }
+        struct Shape: Decodable { struct Entry: Decodable { var id: Int }; var SaveMediaListEntry: Entry }
+        var variables: [String: Any] = ["mediaId": mediaID]
+        if current.status != previous?.status, let status = current.status { variables["status"] = status.rawValue }
+        if current.progress != previous?.progress, let progress = current.progress { variables["progress"] = progress }
+        let d = current.details ?? .init(), old = previous?.details ?? .init()
+        if d.score != old.score { variables["scoreRaw"] = d.score }
+        if d.notes != old.notes { variables["notes"] = d.notes }
+        if d.repeatCount != old.repeatCount { variables["repeat"] = d.repeatCount }
+        if d.priority != old.priority { variables["priority"] = d.priority }
+        if d.isPrivate != old.isPrivate { variables["private"] = d.isPrivate }
+        if d.hiddenFromStatusLists != old.hiddenFromStatusLists { variables["hidden"] = d.hiddenFromStatusLists }
+        if d.customLists != old.customLists { variables["customLists"] = d.customLists }
+        if d.startedAt != old.startedAt { variables["startedAt"] = d.startedAt.variables }
+        if d.completedAt != old.completedAt { variables["completedAt"] = d.completedAt.variables }
+        guard variables.count > 1 else { return }
+        let _: Shape = try await request(query: """
+        mutation ($mediaId: Int!, $status: MediaListStatus, $progress: Int, $scoreRaw: Int, $notes: String, $repeat: Int, $priority: Int, $private: Boolean, $hidden: Boolean, $customLists: [String], $startedAt: FuzzyDateInput, $completedAt: FuzzyDateInput) {
+          SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw, notes: $notes, repeat: $repeat, priority: $priority, private: $private, hiddenFromStatusLists: $hidden, customLists: $customLists, startedAt: $startedAt, completedAt: $completedAt) { id }
+        }
+        """, variables: variables, token: token)
     }
 
     private func request<T: Decodable>(query: String, variables: [String: Any], token: String) async throws -> T {
@@ -194,21 +303,35 @@ private struct GraphQLResponse<Value: Decodable>: Decodable {
 }
 
 struct AniListLocalState: Codable, Equatable {
-    var status: AniListStatus
+    var status: AniListStatus?
     var progress: Int?
+    var details: ListEntryDetails? = nil
+    var isFavorite: Bool? = nil
 
     @MainActor static func capture(_ library: LibraryStore) -> [String: AniListLocalState] {
         var result: [String: AniListLocalState] = [:]
         for id in Set(library.libraryCategories.keys).union(library.watchedAnimeIDs) {
+            guard !library.isRemovedFromLibrary(id) else { continue }
             let progress = library.highestWatchedEpisode(forAnimeID: id)
-            guard let status = library.libraryCategories[id]?.aniListStatus ?? (progress == nil ? nil : .current) else { continue }
-            result[id] = AniListLocalState(status: status, progress: progress)
+            let status = library.libraryCategories[id]?.aniListStatus ?? (progress == nil ? nil : .current)
+            let favorite = library.favoriteAnimeIDs.contains(id) || library.libraryCategories[id] == .favorites
+            guard status != nil || favorite else { continue }
+            result[id] = AniListLocalState(status: status, progress: progress, details: library.entryDetails[id]?.syncFields, isFavorite: favorite)
         }
         return result
     }
 
     static func changed(_ current: [String: Self], from baseline: [String: Self]) -> [String: Self] {
-        current.filter { baseline[$0.key] != $0.value }
+        var result = current.filter { key, value in
+            guard let old = baseline[key] else { return true }
+            return value.status != old.status || value.progress != old.progress
+                || (value.details ?? .init()).syncFields != (old.details ?? .init()).syncFields
+                || (value.isFavorite ?? false) != (old.isFavorite ?? false)
+        }
+        for (id, old) in baseline where current[id] == nil && old.isFavorite == true {
+            result[id] = AniListLocalState(status: nil, progress: nil, isFavorite: false)
+        }
+        return result
     }
 }
 
@@ -316,24 +439,33 @@ final class AniListSyncManager: ObservableObject {
         let viewer = try await client.viewer(token: token)
         setAccount(viewer)
         let entries = try await client.mediaList(userID: viewer.id, token: token)
-        let candidates = deduplicated(catalog + library.favorites + library.recentAnime + entries.map { $0.media.anime })
+        let remoteFavorites = try await client.favorites(token: token)
+        let remoteFavoriteIDs = Set(remoteFavorites.map { String($0.id) })
+        let candidates = deduplicated(catalog + library.favorites + library.recentAnime + entries.map { $0.media.anime } + remoteFavorites.map(\.anime))
         for entry in entries { mappings[String(entry.mediaId)] = entry.mediaId }
 
+        let pendingIDs = Set(states(pendingKey(viewer.id)).keys)
         isApplyingRemote = true
+        library.mergeCustomListNames(viewer.mediaListOptions?.animeList?.customLists ?? [])
         let imported = entries.compactMap { entry -> (Anime, LibraryCategory)? in
             guard let category = entry.status?.libraryCategory,
                   let animeID = mappings.first(where: { $0.value == entry.mediaId })?.key,
                   let anime = candidates.first(where: { $0.id == animeID }) else { return nil }
             if let progress = entry.progress {
                 remoteProgress[animeID] = max(0, progress)
-                if progress > 0 {
+                if !pendingIDs.contains(animeID), defaults.bool(forKey: baselineKey(viewer.id)) || (category == .rewatching && library.category(for: anime) != .rewatching) {
+                    library.setProgress(progress, for: anime)
+                }
+                if progress > 0 && !pendingIDs.contains(animeID) {
                     let episodes = (1...progress).map { Episode(id: EpisodeKey(mediaID: entry.mediaId, number: $0).description, name: "Episode \($0)") }
                     library.mergeAniListProgress(progress, anime: anime, episodes: episodes)
                 }
             }
             return (anime, category)
         }
-        library.mergeAniListCategories(imported, replaceExisting: true, preserving: Set(states(pendingKey(viewer.id)).keys))
+        library.mergeAniListCategories(imported, replaceExisting: true, preserving: pendingIDs)
+        library.mergeEntryDetails(Dictionary(entries.map { (String($0.mediaId), $0.details) }, uniquingKeysWith: { first, _ in first }), preserving: pendingIDs)
+        library.mergeRemoteFavorites(remoteFavorites.map(\.anime), preserving: pendingIDs, replace: defaults.bool(forKey: baselineKey(viewer.id)))
         isApplyingRemote = false
         persistMappings()
 
@@ -356,10 +488,14 @@ final class AniListSyncManager: ObservableObject {
         let pending = states(pendingKey(viewer.id))
         let baselineStates = states(snapshotKey(viewer.id))
         status = "Uploading AnimeBox progress…"
+        let remoteLists = viewer.mediaListOptions?.animeList?.customLists ?? []
+        let desiredLists = Array(Set(remoteLists + pending.values.flatMap { $0.details?.customLists ?? [] })).sorted()
+        if Set(desiredLists) != Set(remoteLists) { try await client.createCustomLists(desiredLists, token: token) }
         for (id, value) in pending.sorted(by: { $0.key < $1.key }) {
             guard let mediaID = Int(id) else { continue }
             let changedProgress = value.progress != baselineStates[id]?.progress ? value.progress : nil
-            try await client.save(mediaID: mediaID, status: value.status, progress: changedProgress, token: token)
+            try await client.saveEntry(mediaID: mediaID, current: value, previous: baselineStates[id], token: token)
+            if let favorite = value.isFavorite, favorite != remoteFavoriteIDs.contains(id) { try await client.toggleFavorite(mediaID: mediaID, token: token) }
             guard account?.id == viewer.id, AniListTokenStore.load() == token else { return }
             if let changedProgress { remoteProgress[id] = changedProgress }
             var remaining = states(pendingKey(viewer.id))

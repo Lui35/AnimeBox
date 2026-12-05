@@ -141,7 +141,7 @@ final class AppModel: ObservableObject {
 
     func syncAniListNow() async {
         guard aniList.isConnected else {
-            message = AppMessage(title: "Connect AniList first", detail: "Open the AniList setting and authorize your account.")
+            message = AppMessage(title: "Connect AniList first", detail: "Open Settings → AniList and authorize your account.")
             return
         }
         await synchronizeAniList(uploadIfDirty: true, showResult: true)

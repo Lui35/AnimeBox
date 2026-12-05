@@ -5,17 +5,26 @@ enum LibraryCategory: String, CaseIterable, Codable, Identifiable, Hashable, Sen
     case watched = "1"
     case watchLater = "2"
     case watchingNow = "3"
+    case paused = "4"
+    case dropped = "5"
+    case rewatching = "6"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .favorites: "Favorites"
-        case .watched: "Watched"
-        case .watchLater: "Watch Later"
-        case .watchingNow: "Watching Now"
+        case .watched: "Completed"
+        case .watchLater: "Planning"
+        case .watchingNow: "Watching"
+        case .paused: "Paused"
+        case .dropped: "Dropped"
+        case .rewatching: "Rewatching"
         }
     }
+
+    var listOrder: Int { Self.trackingCases.firstIndex(of: self) ?? 6 }
+    static let trackingCases: [Self] = [.watchingNow, .watchLater, .watched, .paused, .dropped, .rewatching]
 
     var icon: String {
         switch self {
@@ -23,6 +32,9 @@ enum LibraryCategory: String, CaseIterable, Codable, Identifiable, Hashable, Sen
         case .watched: "checkmark.circle.fill"
         case .watchLater: "clock.fill"
         case .watchingNow: "play.circle.fill"
+        case .paused: "pause.circle.fill"
+        case .dropped: "xmark.circle.fill"
+        case .rewatching: "arrow.clockwise.circle.fill"
         }
     }
 }
@@ -36,6 +48,14 @@ struct Anime: Codable, Identifiable, Hashable, Sendable {
     var keywords: String?
     var day: String?
     var latestEpisodeName: String?
+    var titleEnglish: String? = nil
+    var titleRomaji: String? = nil
+    var titleNative: String? = nil
+    var format: String? = nil
+    var genres: [String]? = nil
+    var totalEpisodes: Int? = nil
+    var popularity: Int? = nil
+    var airingStatus: String? = nil
 
     var imageURL: URL? { image.flatMap(URL.init(string:)) }
     var isCompleted: Bool {
@@ -48,6 +68,7 @@ struct Anime: Codable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, image, status, year, keywords, day
+        case titleEnglish, titleRomaji, titleNative, format, genres, totalEpisodes, popularity, airingStatus
         case latestEpisodeName = "epName"
     }
 

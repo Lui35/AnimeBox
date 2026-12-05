@@ -17,7 +17,7 @@ struct CatchUpView: View {
     @State private var loading = false
     @State private var failed = false
     @State private var revision = 0
-    private var following: [Anime] { library.favorites.filter { library.category(for: $0) == .watchingNow } }
+    private var following: [Anime] { library.favorites.filter { [LibraryCategory.watchingNow, .rewatching].contains(library.category(for: $0) ?? .favorites) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             SectionHeading(title: "Daily catch-up", subtitle: "From your personal shelf")

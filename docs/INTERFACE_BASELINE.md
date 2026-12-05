@@ -1,6 +1,6 @@
-# Interface baseline verification
+# Initial v0.1 interface baseline verification
 
-The reference was read without modification. The following reused core files were compared after normalizing only the app name/identifier. Matching source preserves their navigation, typography, theme, poster layout, launch behavior, controls, presets and stored plan/resume behavior.
+This records the initial v0.1 transfer, before the approved v0.2 design changes. The reference was read without modification. The following reused core files were compared after normalizing only the app name/identifier. Matching source preserves their navigation, typography, theme, poster layout, launch behavior, controls, presets and stored plan/resume behavior.
 
 | Component | Source match | SHA-256 of new file |
 | --- | --- | --- |
@@ -16,3 +16,7 @@ The reference was read without modification. The following reused core files wer
 App-icon and launch artwork pixels were copied unchanged; filenames were renamed for AnimeBox. The Metal package and shader chain were copied locally with their licenses.
 
 The detail/player view was extended with sources and tracks; Profile replaces legacy accounts with AniList/AIOStreams; Discover adds server search/pagination; Home adds catch-up; Library is the shelf. New sections reuse CloudTheme and existing panel, capsule and poster components. This is source-level fidelity evidence, not a claim of measured pixel parity. Paired screenshots with identical devices and catalog data remain a separate check.
+
+## Approved v0.2 changes
+
+Settings now uses grouped native forms; Library uses AniList statuses, list/grid views, sorting/filtering and an entry editor. Root navigation labels the account tab Settings and uses an orange accent. The generated app/launch/in-app icon replaces the cloud mark. These files intentionally differ from the initial hashes above. The player controls, existing typography, dark palette, downloads and planning flows remain reused. See V0_2_PLAN.md and images/ for the current design.

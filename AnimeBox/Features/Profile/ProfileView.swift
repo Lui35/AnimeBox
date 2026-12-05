@@ -2,110 +2,100 @@ import SwiftUI
 
 struct ProfileView: View {
     @EnvironmentObject private var model: AppModel
+    @ObservedObject private var pc = HomePCSettings.shared
     @AppStorage("playback.blurUnwatchedThumbnails") private var blurUnwatchedThumbnails = false
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
     @State private var showingSources = false
     @State private var showingAniList = false
     @State private var showingGemini = false
     @State private var showingHomePC = false
+    @State private var sourceConnected = SourceCredentials.load() != nil
 
     var body: some View {
         NavigationStack {
             ZStack {
-                CloudBackground()
-                ScrollView {
-                    VStack(spacing: 22) {
-                        identity
-                        stats
-                        settings
-                    }.padding(20).padding(.bottom, 100)
+                CloudTheme.ink.ignoresSafeArea()
+                Form {
+                    Section {
+                        HStack(spacing: 16) {
+                            CloudLogo(size: 58)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(model.aniList.account?.name ?? "Your AnimeBox").font(.title3.bold())
+                                Text(model.aniList.isConnected ? "Connected to AniList" : "A space for your next story").font(.subheadline).foregroundStyle(CloudTheme.muted)
+                            }
+                        }.padding(.vertical, 12)
+                    }
+                    Section {
+                        settingsRow("AniList", subtitle: model.aniList.isConnected ? model.aniList.status : "Your lists, ratings and progress", icon: "person.crop.circle.fill", status: model.aniList.isConnected ? "Connected" : "Connect") { showingAniList = true }
+                        settingsRow("Playback sources", subtitle: "AIOStreams and TorBox", icon: "play.rectangle.fill", status: sourceConnected ? "Ready" : "Set up") { showingSources = true }
+                    } header: { Text("Accounts & connections") } footer: {
+                        Text("Your private links and access tokens stay in this app’s Keychain.")
+                    }
+                    Section("Playback") {
+                        settingsRow("PC enhancement", subtitle: pc.pairing == nil ? "Pair a PC for Anime4K A+A HQ" : pc.name + " · " + HomePCQuality.title(for: pc.resolution), icon: "desktopcomputer", status: pc.pairing == nil ? "Set up" : "Paired") { showingHomePC = true }
+                        Toggle(isOn: $skipFillerEpisodes) {
+                            rowLabel("Skip filler on tap", subtitle: "Hold Play Next to include fillers", icon: "forward.end.fill")
+                        }
+                        Toggle(isOn: $blurUnwatchedThumbnails) {
+                            rowLabel("Hide unwatched thumbnails", subtitle: "Keep upcoming episodes spoiler-free", icon: "eye.slash.fill")
+                        }
+                    }
+                    Section("Planning") {
+                        settingsRow("Watch planner", subtitle: "Optional Gemini research and saved routes", icon: "list.number") { showingGemini = true }
+                    }
+                    Section {
+                        NavigationLink { DownloadsView(downloads: model.downloads) } label: {
+                            rowLabel("Downloads", subtitle: "Manage episodes and enhanced copies", icon: "arrow.down.circle.fill")
+                        }
+                        ClearAllResumePositionsRow(progress: model.playbackProgress).listRowInsets(EdgeInsets())
+                    } header: { Text("On this device") } footer: {
+                        Text("Clearing resume positions keeps your watched history and AniList list entries.")
+                    }
+                    Section("About") {
+                        LabeledContent { Text(version).foregroundStyle(CloudTheme.muted) } label: { rowLabel("AnimeBox", subtitle: "Native anime discovery and playback", icon: "app.fill") }
+                        NavigationLink("Open-source licenses") { OpenSourceLicensesView() }
+                        Link(destination: URL(string: "https://github.com/Lui35/AnimeBox")!) {
+                            rowLabel("Project & releases", subtitle: "Updates, source and setup guides", icon: "arrow.up.right.square")
+                        }.foregroundStyle(.white)
+                    }
+                    if model.aniList.isConnected {
+                        Section { Button("Disconnect AniList", role: .destructive) { model.disconnectAniList() } } footer: {
+                            Text("Your downloads, plans and local collection stay on this device.")
+                        }
+                    }
                 }
+                .scrollContentBackground(.hidden).tint(CloudTheme.amber)
+                .frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
-            .navigationTitle("You")
+            .navigationTitle("Settings")
+            .sheet(isPresented: $showingSources, onDismiss: { sourceConnected = SourceCredentials.load() != nil }) { PlaybackSourceSetupView() }
+            .sheet(isPresented: $showingAniList) { AniListSetupView(sync: model.aniList) }
+            .sheet(isPresented: $showingGemini) { GeminiSetupView(settings: model.gemini) }
+            .sheet(isPresented: $showingHomePC) { HomePCSetupView() }
         }
-        .sheet(isPresented: $showingSources) { PlaybackSourceSetupView() }
-        .sheet(isPresented: $showingAniList) { AniListSetupView(sync: model.aniList) }
-        .sheet(isPresented: $showingGemini) { GeminiSetupView(settings: model.gemini) }
-        .sheet(isPresented: $showingHomePC) { HomePCSetupView() }
     }
-
-    private var identity: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle().fill(CloudTheme.heroGradient).frame(width: 92, height: 92)
-                Text(model.aniList.account?.name.prefix(1).uppercased() ?? "☁︎").font(.system(size: 36, weight: .black))
-            }
-            Text(model.aniList.account?.name ?? "Guest dreamer").font(.title2.bold())
-            Text(model.aniList.isConnected ? "Your AniList shelf and progress" : "Connect AniList to sync your shelf and progress")
-                .font(.subheadline).foregroundStyle(CloudTheme.muted).multilineTextAlignment(.center)
-            if !model.aniList.isConnected {
-                Button("Connect AniList") { showingAniList = true }.buttonStyle(PrimaryCapsuleStyle())
-            } else {
-                Text("CLOUD MEMBER").font(.caption2.weight(.black)).tracking(1.6).foregroundStyle(CloudTheme.cyan)
-            }
-        }.frame(maxWidth: .infinity).padding(24).cloudPanel()
+    private var version: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0")
+            + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1") + ")"
     }
-
-    private var stats: some View {
-        HStack(spacing: 10) {
-            stat("Saved", value: model.library.favorites.count, icon: "heart.fill")
-            stat("Watched", value: model.library.seenEpisodeIDs.count, icon: "checkmark.circle.fill")
-            stat("Explored", value: model.library.recentAnime.count, icon: "safari.fill")
-        }
-    }
-
-    private func stat(_ title: String, value: Int, icon: String) -> some View {
-        VStack(spacing: 7) {
-            Image(systemName: icon).foregroundStyle(CloudTheme.cyan)
-            Text(String(value)).font(.title2.bold())
-            Text(title).font(.caption2).foregroundStyle(CloudTheme.muted)
-        }.frame(maxWidth: .infinity).padding(.vertical, 16).cloudPanel()
-    }
-
-    private var settings: some View {
-        VStack(spacing: 0) {
-            setting("Playback sources", icon: "play.rectangle.on.rectangle") { showingSources = true }
-            Divider().overlay(Color.white.opacity(0.08))
-            AniListSettingsRow(sync: model.aniList) { showingAniList = true }
-            Divider().overlay(Color.white.opacity(0.08))
-            ClearAllResumePositionsRow(progress: model.playbackProgress)
-            Divider().overlay(Color.white.opacity(0.08))
-            Toggle(isOn: $skipFillerEpisodes) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Skip filler on tap", systemImage: "forward.end")
-                    Text(skipFillerEpisodes
-                         ? "Tap skips filler. Hold plays the immediate next episode, including filler."
-                         : "Tap plays the immediate next episode, including filler. Hold skips filler.")
-                        .font(.caption).foregroundStyle(CloudTheme.muted)
-                }
+    private func rowLabel(_ title: String, subtitle: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(CloudTheme.amber)
+                .frame(width: 32, height: 32).background(CloudTheme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(subtitle).font(.caption).foregroundStyle(CloudTheme.muted).fixedSize(horizontal: false, vertical: true)
             }
-            .tint(CloudTheme.cyan)
-            .padding(16)
-            Divider().overlay(Color.white.opacity(0.08))
-            Toggle(isOn: $blurUnwatchedThumbnails) {
-                HStack(spacing: 14) {
-                    Image(systemName: "eye.slash").frame(width: 24).accessibilityHidden(true)
-                    Text("Blurred if not watched")
-                }
-            }
-            .toggleStyle(.switch)
-            .tint(CloudTheme.cyan)
-            .padding(16)
-            Divider().overlay(Color.white.opacity(0.08))
-            setting("Gemini watch planner", icon: "sparkle.magnifyingglass") { showingGemini = true }
-            Divider().overlay(Color.white.opacity(0.08))
-            setting("Home PC enhancement", icon: "desktopcomputer") { showingHomePC = true }
-            if model.aniList.isConnected {
-                Divider().overlay(Color.white.opacity(0.08))
-                setting("Sign out", icon: "rectangle.portrait.and.arrow.right", role: .destructive) { model.disconnectAniList() }
-            }
-        }.cloudPanel()
+        }.padding(.vertical, 5)
     }
-
-    private func setting(_ title: String, icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) -> some View {
-        Button(role: role, action: action) {
-            HStack(spacing: 14) { Image(systemName: icon).frame(width: 24); Text(title); Spacer(); Image(systemName: "chevron.right").foregroundStyle(CloudTheme.muted) }
-                .padding(16).contentShape(Rectangle())
+    private func settingsRow(_ title: String, subtitle: String, icon: String, status: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                rowLabel(title, subtitle: subtitle, icon: icon)
+                Spacer(minLength: 8)
+                if let status { Text(status).font(.caption.weight(.medium)).foregroundStyle(CloudTheme.amber).lineLimit(1) }
+                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(CloudTheme.muted).accessibilityHidden(true)
+            }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }
@@ -140,28 +130,6 @@ private struct ClearAllResumePositionsRow: View {
     }
 }
 
-private struct AniListSettingsRow: View {
-    @ObservedObject var sync: AniListSyncManager
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: "link.circle.fill").foregroundStyle(CloudTheme.cyan).frame(width: 24)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("AniList sync")
-                    Text(sync.account.map { "Connected as \($0.name) • \(sync.status)" } ?? "Optional account and episode progress sync")
-                        .font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(2)
-                }
-                Spacer()
-                if sync.isSyncing { ProgressView().controlSize(.small) }
-                else { Image(systemName: sync.isConnected ? "checkmark.circle.fill" : "chevron.right").foregroundStyle(CloudTheme.cyan) }
-            }
-            .padding(16).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
-}
-
 private struct AniListSetupView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -187,9 +155,9 @@ private struct AniListSetupView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Safe synchronization", systemImage: "shield.checkered")
                                 .font(.headline).foregroundStyle(CloudTheme.cyan)
-                            Text("Every sync downloads AniList first. The first connection never uploads, and ambiguous title matches are skipped.")
+                            Text("Every sync downloads AniList first. The first connection imports your collection without uploading. Entries use their exact AniList IDs.")
                                 .font(.caption).foregroundStyle(CloudTheme.muted)
-                            Text("Favorites remain an AnimeBox-only category. Watching, planning, completed, and episode progress synchronize with AniList.")
+                            Text("All six statuses, favorites, ratings, notes, rewatches and custom lists synchronize. Your detailed episode history and downloads stay local.")
                                 .font(.caption).foregroundStyle(CloudTheme.muted)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(16).cloudPanel()
@@ -255,5 +223,14 @@ private struct AniListSetupView: View {
                 Label("Disconnect AniList", systemImage: "link.badge.minus").frame(maxWidth: .infinity).padding(16)
             }.buttonStyle(.plain)
         }.cloudPanel()
+    }
+}
+
+private struct OpenSourceLicensesView: View {
+    var body: some View {
+        ScrollView {
+            Text((Bundle.main.url(forResource: "ThirdPartyLicenses", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) }) ?? "See the AnimeBox repository for source and licenses.")
+                .font(.footnote).textSelection(.enabled).frame(maxWidth: 760, alignment: .leading).padding()
+        }.navigationTitle("Open-source licenses").navigationBarTitleDisplayMode(.inline)
     }
 }

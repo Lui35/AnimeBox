@@ -1,6 +1,7 @@
 import SwiftUI
 
 enum CloudTheme {
+    static let amber = Color(red: 1.0, green: 0.48, blue: 0.12)
     static let ink = Color(red: 0.035, green: 0.055, blue: 0.098)
     static let panel = Color(red: 0.075, green: 0.095, blue: 0.155)
     static let violet = Color(red: 0.49, green: 0.31, blue: 0.98)
@@ -47,18 +48,9 @@ struct CloudLogo: View {
     var size: CGFloat = 42
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
-                .fill(CloudTheme.heroGradient)
-            Image(systemName: "cloud.fill")
-                .font(.system(size: size * 0.47, weight: .bold))
-                .foregroundStyle(.white)
-            Image(systemName: "play.fill")
-                .font(.system(size: size * 0.17, weight: .black))
-                .foregroundStyle(CloudTheme.violet)
-                .offset(y: 1)
-        }
-        .frame(width: size, height: size)
-        .shadow(color: CloudTheme.violet.opacity(0.38), radius: 18, y: 8)
+        Image("BrandMark")
+            .resizable().scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
     }
 }

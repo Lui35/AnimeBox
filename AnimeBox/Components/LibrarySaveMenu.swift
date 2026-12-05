@@ -24,7 +24,7 @@ struct LibraryCategoryActions: View {
 
     var body: some View {
         Section("Save to library") {
-            ForEach(LibraryCategory.allCases) { category in
+            ForEach(LibraryCategory.trackingCases) { category in
                 Button {
                     store.setCategory(category, for: anime)
                 } label: {
@@ -32,6 +32,7 @@ struct LibraryCategoryActions: View {
                 }
             }
         }
+        Button(store.isFavorite(anime) ? "Remove favorite" : "Add favorite", systemImage: store.isFavorite(anime) ? "heart.slash" : "heart") { store.toggleFavorite(anime) }
         if store.isSaved(anime) {
             Divider()
             Button("Remove from Library", systemImage: "trash", role: .destructive) {

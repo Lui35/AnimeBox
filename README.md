@@ -6,9 +6,10 @@ A separate native iPhone/iPad anime app built from Anime Cloud’s SwiftUI inter
 
 ## Run
 
-Requires Xcode 26 with the Metal toolchain and XcodeGen. iOS/iPadOS 17 or later.
+Requires Apple Silicon, Xcode 26 with the Metal toolchain and XcodeGen. iOS/iPadOS 17 or later.
 
 ```sh
+ThirdParty/gm-player/Scripts/build-ffmpeg.sh ios ios-sim
 xcodegen generate
 open AnimeBox.xcodeproj
 ```
@@ -17,21 +18,21 @@ Select your signing team for a physical device. The bundle identifier is `com.al
 
 ## Connect playback
 
-Open **You → Playback sources**. In your AIOStreams account, enable TorBox and copy the complete configured install link ending in `manifest.json`. Paste that link into AnimeBox and choose **Verify and save**. The private configuration URL is saved in this app’s Keychain. Do not commit it to this repository.
+Open **Settings → Playback sources**. In your AIOStreams account, enable TorBox and copy the complete configured install link ending in `manifest.json`. Paste that link into AnimeBox and choose **Verify and save**. The private configuration URL is saved in this app’s Keychain. Do not commit it to this repository.
 
 Discovery and series details use AniList without an account. AniList IDs map explicitly to Kitsu/MAL episode identities through ani.zip; verified MAL IDs from AniList provide a fallback. The app resolves fresh direct HTTPS sources through the configured addon. The player’s **… → Playback source** menu lets you choose another release. No torrent engine or legacy Anime Cloud backend is used.
 
 The integrated player retains fullscreen, seeking, resume, watched tracking, intro/outro timing, PiP, downloads, exports and plan queues. **… → Audio / Subtitles** selects embedded tracks or supported VTT/SRT sidecars. A common subtitle overlay works with the normal and phone Anime4K paths. Sidecars loaded during downloads are saved for offline playback.
 
-AVPlayer requires compatible media: use MP4/HLS and supported audio/video codecs. MKV, image subtitles and arbitrary ASS styling are not supported by the phone player. Sources requiring custom HTTP headers should be proxied in AIOStreams. Subtitle overlays do not appear in system PiP or on an external AirPlay screen.
+AVPlayer requires compatible audio/video codecs. MKV files with H.264/HEVC and AAC/Dolby audio are repackaged on demand into local HLS; video is copied without quality loss. Embedded ASS/SRT text becomes WebVTT and uses the shared subtitle overlay. Opus/FLAC-only releases need another release or Home PC audio conversion. Image subtitles and arbitrary ASS fonts/layout are not supported. Sources requiring custom HTTP headers should be proxied in AIOStreams. Subtitle overlays do not appear in system PiP or on an external AirPlay screen.
 
 ## Tracking, shelf and catch-up
 
-**You → AniList sync** accepts your own AniList client ID. Set its developer redirect URL to `animebox://anilist-auth` and authorize. Tokens stay in Keychain. The first sync imports the complete AniList shelf before enabling later uploads. Later syncs upload only changed status/progress; browsing does not cause blanket writes. Local shelf removals stay local and are protected from reimport. Watching Now, Watch Later, Watched and episode progress sync; Favorites, exact watched episode sets, resume positions, downloads and plans remain local.
+**Settings → AniList sync** accepts your own AniList client ID. Set its developer redirect URL to `animebox://anilist-auth` and authorize. Tokens stay in Keychain. The first sync imports the complete AniList shelf before enabling later uploads. Later syncs upload only changed fields; browsing does not cause blanket writes. Watching, Planning, Completed, Paused, Dropped and Rewatching remain distinct. Favorites sync independently of status. Edit scores on a consistent 100-point scale, progress, notes, rewatch count, custom-list memberships, priority, privacy and start/finish dates. New custom lists are created on AniList before assigning entries. Local shelf removals stay local and are protected from reimport. Exact watched episode sets, resume positions, downloads and plans stay on this device.
 
-**Library** is your personal shelf, with the same category controls and poster layout. **Home → Daily catch-up** compares released episodes against your watching shelf and shows the next airing. Discovery searches AniList with pagination. Details add studios, score, format, duration, story, genres, next airing and related series. Manga remains undecided and has no navigation or implementation.
+**Library** has status/custom-list chips, search, list/grid layouts, AniList sort fields with direction, and format/year/genre/airing/score filters. Use an entry’s **… → Edit entry** for its tracking fields. **Settings** uses grouped account, playback, planning and device sections. **Home → Daily catch-up** compares released episodes against your watching shelf and shows the next airing. Discovery searches AniList with pagination. Details add studios, score, format, duration, story, genres, next airing and related series. Manga remains undecided and has no navigation or implementation.
 
-Watch plans retain validated episode ranges, optional parts, manual completion, resume and playback boundaries. Optional grounded Gemini research requires your own key under **You → Gemini watch planner**. No key is bundled.
+Watch plans retain validated episode ranges, optional parts, manual completion, resume and playback boundaries. Optional grounded Gemini research requires your own key under **Settings → Watch planner**. No key is bundled.
 
 ## PC enhancement
 
@@ -39,7 +40,7 @@ Use the companion in this repository, separately from Anime Cloud’s companion.
 
 The companion retains NVIDIA Anime4K A+A HQ at 1080p/1440p/2160p, on-demand sections, seeking, connection tests, bounded preloading, cancellation and enhanced offline saves. Its new track protocol exposes audio selection and converts compatible embedded text subtitles into WebVTT. Choose these under **PC audio / PC subtitles** while using PC enhancement. Switching audio starts a separate cached render session. Alternate releases also have independent cache identities.
 
-PC input remains a public direct HTTPS MP4 up to 1 GiB with one video track. Text tracks (mov_text, SRT, WebVTT, ASS/SSA converted to plain text) can be extracted; image subtitles are excluded. Exported enhanced video contains the selected audio; extracted text subtitles are stored separately on the phone. PC hardware must be on and paired for streaming/saving, then saved enhanced copies can play offline.
+PC input supports a public direct HTTPS MP4 or MKV up to 1 GiB with one video track. Text tracks (mov_text, SRT, WebVTT, ASS/SSA converted to plain text) can be extracted; image subtitles are excluded. Exported enhanced video contains the selected audio; extracted text subtitles are stored separately on the phone. PC hardware must be on and paired for streaming/saving, then saved enhanced copies can play offline.
 
 ## Verification
 
@@ -60,11 +61,13 @@ Run `Companion/integration_fixture.py` with the same Python environment to enabl
 Repository: [Lui35/AnimeBox](https://github.com/Lui35/AnimeBox). CI builds/tests this app. The release workflow builds an unsigned IPA, checksum, companion archive and an independent LiveContainer/AltStore `source.json` from the actual IPA. It derives all URLs from this repository and rejects another app’s bundle ID.
 
 ```sh
-MARKETING_VERSION=0.1.0 Scripts/build-unsigned-ipa.sh
+MARKETING_VERSION=0.2.0 Scripts/build-unsigned-ipa.sh
 python3 Scripts/generate-source.py Build/Unsigned/AnimeBox-unsigned.ipa \
-  v0.1.0 Build/Unsigned/source.json --repository Lui35/AnimeBox
+  v0.2.0 Build/Unsigned/source.json --repository Lui35/AnimeBox
 ```
 
 **Store source:** [Add AnimeBox to your store](https://github.com/Lui35/AnimeBox/releases/latest/download/source.json). Copy this source URL into LiveContainer, AltStore or SideStore’s source list: `https://github.com/Lui35/AnimeBox/releases/latest/download/source.json`. Publishing a `vX.Y.Z` tag triggers the release workflow. An unsigned IPA requires LiveContainer or another compatible signing/install tool.
 
 The vendored Anime4K package retains its [license](ThirdParty/anime4k-metal/LICENSE) and [third-party notices](ThirdParty/anime4k-metal/THIRD-PARTY.md).
+
+The Matroska engine uses [GMPlayerKit](ThirdParty/gm-player/UPSTREAM.md) (MIT) and a checksum-pinned LGPL FFmpeg build. See [build/relink details](ThirdParty/gm-player/FFMPEG-LINKING.md). Private test configuration belongs only in ignored `.env`; it is never included in app builds.
