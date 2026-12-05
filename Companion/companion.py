@@ -254,7 +254,7 @@ def public_source(url):
     parts = urlsplit(url)
     if (parts.scheme != 'https' or not parts.hostname or parts.username or parts.password
             or parts.port not in (None, 443) or len(url) > 8192):
-        raise ValueError('Home PC currently supports public HTTPS MP4 sources only.')
+        raise ValueError('Home PC currently supports public HTTPS MP4 or MKV sources only.')
     addresses = list(dict.fromkeys(item[4][0] for item in socket.getaddrinfo(
         parts.hostname, 443, type=socket.SOCK_STREAM)))
     if not addresses or any(not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast for ip in addresses):
@@ -325,7 +325,11 @@ def download_source(url, destination, cancelled, progress=None):
         if total is not None and size != total:
             raise ValueError(f'Video download ended early ({size} of {total} bytes).')
         with destination.open('rb') as source:
-            if source.read(8)[4:8] != b'ftyp': raise ValueError('Video source is not a direct MP4.')
+            if not supported_container(source.read(8)): raise ValueError('Video source must be a direct MP4 or MKV.')
+
+
+def supported_container(header):
+    return header[4:8] == b'ftyp' or header[:4] == b'\x1a\x45\xdf\xa3'
 
 
 def input_options(source):
@@ -333,8 +337,8 @@ def input_options(source):
     if value.startswith('http'):
         if not re.fullmatch(r'http://127\.0\.0\.1:[0-9]{1,5}/[0-9a-f]{32}/source\.mp4', value):
             raise ValueError('Only the companion-owned loopback source is allowed.')
-        return ['-protocol_whitelist', 'http,tcp', '-http_proxy', '', '-rw_timeout', '20000000', '-probesize', '131072', '-analyzeduration', '0', '-f', 'mov', '-i', value]
-    return ['-protocol_whitelist', 'file', '-f', 'mov', '-i', value]
+        return ['-protocol_whitelist', 'http,tcp', '-http_proxy', '', '-rw_timeout', '20000000', '-probesize', '131072', '-analyzeduration', '0', '-format_whitelist', 'mov,matroska,webm', '-i', value]
+    return ['-protocol_whitelist', 'file', '-format_whitelist', 'mov,matroska,webm', '-i', value]
 
 
 def audio_window_command(ffmpeg, source, target, index, seconds, duration, audio_index=0):
@@ -776,11 +780,19 @@ class Session:
             return
         # Preserve compatible AAC packets instead of encoding the whole episode before playback.
         try:
+            audio_duration = audio_stream.get('duration')
+            if audio_duration is None:
+                # Matroska stores per-track duration in a tag rather than stream.duration.
+                tag = audio_stream.get('tags', {}).get('DURATION', '')
+                match = re.fullmatch(r'(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)', tag)
+                if not match: raise ValueError('Audio duration is unknown.')
+                hours, minutes, seconds = map(float, match.groups())
+                audio_duration = hours * 3600 + minutes * 60 + seconds
             copy_audio = (audio_stream.get('codec_name') == 'aac' and audio_stream.get('profile') == 'LC'
                           and audio_stream.get('channels') in (1, 2)
                           and int(audio_stream.get('sample_rate', 0)) in (44100, 48000)
                           and abs(float(audio_stream.get('start_time', 0))) < .001
-                          and abs(float(audio_stream.get('duration', 0)) - self.duration) <= .5)
+                          and abs(float(audio_duration) - self.duration) <= .5)
         except (ValueError, TypeError):
             copy_audio = False
         if copy_audio and (self.source_proxy is not None or self.preloading):
@@ -860,8 +872,8 @@ class Session:
                 if digest.hexdigest() != self.digest:
                     raise ValueError('Upload checksum did not match. Try again.')
                 with temporary.open('rb') as source:
-                    if source.read(8)[4:8] != b'ftyp':
-                        raise ValueError('Upload an MP4 video.')
+                    if not supported_container(source.read(8)):
+                        raise ValueError('Upload an MP4 or MKV video.')
                 self.duration, self.width, self.height = probe(self.app.ffprobe, temporary, self.resolution)
                 temporary.replace(self.source)
                 self.prepare_stream()
@@ -1391,7 +1403,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get('Content-Length', '0'))
             if self.headers.get('Transfer-Encoding') or not 0 < length <= MAX_SOURCE_BYTES:
-                raise ValueError('MP4 uploads must be between 1 byte and 1 GiB.')
+                raise ValueError('Video uploads must be between 1 byte and 1 GiB.')
             self.connection.settimeout(600)
             session.upload(self.rfile, length)
             self.reply(200, {'status': session.status})

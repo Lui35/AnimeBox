@@ -47,11 +47,21 @@ struct StreamCandidate: Identifiable, Hashable, Sendable {
     var title: String
     var subtitles: [StreamSubtitle]
     var headers: [String: String]
+    var filename: String? = nil
     var cacheKey: String {
         let value = (url.host ?? "") + url.path + title
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
-    var isPCCompatible: Bool { headers.isEmpty && ["mp4", "m4v"].contains(url.pathExtension.lowercased()) }
+    var isMatroska: Bool { ["mkv", "webm"].contains(url.pathExtension.lowercased()) || ["mkv", "webm"].contains((filename as NSString?)?.pathExtension.lowercased() ?? "") }
+    var isPCCompatible: Bool { headers.isEmpty && (isMatroska || ["mp4", "m4v"].contains(url.pathExtension.lowercased())) }
+    var compatibilityRank: Int {
+        if !isMatroska { return 0 }
+        let hint = (title + " " + (filename ?? "")).lowercased()
+        if hint.contains("aac") || hint.contains("eac3") || hint.contains("ac3") {
+            return ["x264", "h.264", "h264", "avc"].contains(where: hint.contains) ? 1 : 2
+        }
+        return hint.contains("opus") || hint.contains("flac") ? 4 : 3
+    }
 }
 
 struct AIOStreamsClient {
@@ -91,7 +101,7 @@ struct AIOStreamsClient {
     }
 
     func streams(videoID: String, manifest: URL? = nil) async throws -> [StreamCandidate] {
-        guard let secret = manifest?.absoluteString ?? SourceCredentials.load() else { throw APIError.message("Add your configured AIOStreams manifest in You → Playback sources first. Enable TorBox in AIOStreams.") }
+        guard let secret = manifest?.absoluteString ?? SourceCredentials.load() else { throw APIError.message("Add your configured AIOStreams manifest in Settings → Playback sources first. Enable TorBox in AIOStreams.") }
         let url = try Self.streamURL(manifest: Self.manifestURL(secret), videoID: videoID)
         // Configured addon URLs and signed playback links must never enter a disk cache.
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
@@ -104,7 +114,7 @@ struct AIOStreamsClient {
     static func decode(_ data: Data) throws -> [StreamCandidate] {
         struct Response: Decodable { var streams: [Stream] }
         struct Stream: Decodable {
-            struct Hints: Decodable { struct Headers: Decodable { var request: [String: String]? }; var proxyHeaders: Headers? }
+            struct Hints: Decodable { struct Headers: Decodable { var request: [String: String]? }; var proxyHeaders: Headers?; var filename: String? }
             var url: String?; var name: String?; var title: String?; var description: String?
             var subtitles: [StreamSubtitle]?; var behaviorHints: Hints?
         }
@@ -113,10 +123,10 @@ struct AIOStreamsClient {
         let streams = response.streams.compactMap { row -> StreamCandidate? in
             guard let value = row.url, let url = URL(string: value), url.scheme == "https", url.host != nil, seen.insert(url).inserted else { return nil }
             return StreamCandidate(url: url, title: [row.name, row.description ?? row.title].compactMap { $0 }.joined(separator: " · "),
-                subtitles: (row.subtitles ?? []).filter { $0.url.scheme == "https" }, headers: row.behaviorHints?.proxyHeaders?.request ?? [:])
+                subtitles: (row.subtitles ?? []).filter { $0.url.scheme == "https" }, headers: row.behaviorHints?.proxyHeaders?.request ?? [:], filename: row.behaviorHints?.filename)
         }
         guard !streams.isEmpty else { throw APIError.emptyPlayback }
-        return streams
+        return streams.enumerated().sorted { $0.element.compatibilityRank == $1.element.compatibilityRank ? $0.offset < $1.offset : $0.element.compatibilityRank < $1.element.compatibilityRank }.map(\.element)
     }
 }
 

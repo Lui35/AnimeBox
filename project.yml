@@ -7,11 +7,14 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     CURRENT_PROJECT_VERSION: 1
-    MARKETING_VERSION: 0.1.0
+    MARKETING_VERSION: 0.2.0
 packages:
+  GMPlayerKit:
+    path: ThirdParty/gm-player/Packages/GMPlayerKit
   Anime4KMetal:
     path: ThirdParty/anime4k-metal
 targets:
@@ -21,6 +24,8 @@ targets:
     sources:
       - path: AnimeBox
     dependencies:
+      - package: GMPlayerKit
+        product: GMPlayerKit
       - package: Anime4KMetal
         product: Anime4KMetal
     settings:

@@ -276,7 +276,7 @@ final class EpisodeDownloads: NSObject, ObservableObject {
                     try Task.checkCancellation()
                     guard session.status == .completed else { throw session.error ?? DownloadError.exportUnsupported }
                 } else {
-                    let target = uniqueExportURL(in: folder, name: name, extension: source.pathExtension)
+                    let target = uniqueExportURL(in: folder, name: name, extension: MatroskaPlayback.isMatroska(source) ? "mkv" : source.pathExtension)
                     try manager.copyItem(at: source, to: target)
                 }
             }
@@ -396,9 +396,13 @@ final class EpisodeDownloads: NSObject, ObservableObject {
             defer { validating.remove(record.transferID) }
             do {
                 guard let url = mediaURL(for: record), FileManager.default.fileExists(atPath: url.path) else { throw DownloadError.missing }
-                let asset = AVURLAsset(url: url)
-                guard try await asset.load(.isPlayable), !record.isHLS || asset.assetCache?.isPlayableOffline == true else {
-                    throw DownloadError.unsupported
+                if MatroskaPlayback.isMatroska(url) {
+                    try await MatroskaPlayback.validateDownload(url)
+                } else {
+                    let asset = AVURLAsset(url: url)
+                    guard try await asset.load(.isPlayable), !record.isHLS || asset.assetCache?.isPlayableOffline == true else {
+                        throw DownloadError.unsupported
+                    }
                 }
                 guard records[record.id]?.transferID == record.transferID,
                       records[record.id]?.status == .downloading else { return }

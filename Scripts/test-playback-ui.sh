@@ -18,7 +18,7 @@ from pathlib import Path
 import shutil,sys
 root=Path(sys.argv[1])
 for name in ['AnimeBox','AnimeBoxTests','ThirdParty','Companion']:
-    shutil.copytree(name,root/name,ignore=shutil.ignore_patterns('.build','.swiftpm','__pycache__','graphify-out'))
+    shutil.copytree(name,root/name,ignore=shutil.ignore_patterns('.build','build','.swiftpm','__pycache__','graphify-out'))
 shutil.copyfile('project.yml',root/'project.yml')
 shutil.copyfile('Scripts/PlaybackUI/PlaybackFixture.swift',root/'AnimeBox/PlaybackFixture.swift')
 (root/'PlaybackUITests').mkdir()

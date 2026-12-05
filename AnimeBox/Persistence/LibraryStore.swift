@@ -9,6 +9,8 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var seenEpisodeIDs: Set<String> = []
     @Published private(set) var recentAnime: [Anime] = []
     @Published private(set) var recentlyPlayedAnime: [Anime] = []
+    @Published private(set) var entryDetails: [String: ListEntryDetails] = [:]
+    @Published private(set) var favoriteAnimeIDs: Set<String> = []
 
     var onChange: (() -> Void)?
     let seenStatusChanged = PassthroughSubject<(episodeID: String, isSeen: Bool), Never>()
@@ -16,6 +18,7 @@ final class LibraryStore: ObservableObject {
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var remoteCustomListNames: [String] = []
     private var favoriteTombstones: Set<String> = []
     private var seenTombstones: Set<String> = []
     private var episodeWatchRecords: [String: EpisodeWatchRecord] = [:]
@@ -24,6 +27,9 @@ final class LibraryStore: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         favorites = decode([Anime].self, key: "library.favorites") ?? []
+        remoteCustomListNames = defaults.stringArray(forKey: "library.customListNames") ?? []
+        entryDetails = decode([String: ListEntryDetails].self, key: "library.entryDetails") ?? [:]
+        favoriteAnimeIDs = Set(decode([String].self, key: "library.favoriteAnimeIDs") ?? [])
         libraryCategories = decode([String: LibraryCategory].self, key: "library.categories") ?? [:]
         if libraryCategories.isEmpty, !favorites.isEmpty {
             libraryCategories = Dictionary(uniqueKeysWithValues: favorites.map { ($0.id, .favorites) })
@@ -37,10 +43,11 @@ final class LibraryStore: ObservableObject {
         resetWatchProgressAnimeIDs = Set(decode([String].self, key: "library.resetWatchProgressAnimeIDs") ?? [])
     }
 
-    func isFavorite(_ anime: Anime) -> Bool { category(for: anime) == .favorites }
+    func isFavorite(_ anime: Anime) -> Bool { favoriteAnimeIDs.contains(anime.id) || category(for: anime) == .favorites }
     func isSaved(_ anime: Anime) -> Bool { category(for: anime) != nil }
     func category(for anime: Anime) -> LibraryCategory? { libraryCategories[anime.id] }
     func isSeen(_ episode: Episode) -> Bool { seenEpisodeIDs.contains(episode.id) }
+    func isRemovedFromLibrary(_ id: String) -> Bool { favoriteTombstones.contains(id) }
 
     func recordPlayback(of episode: Episode, anime: Anime, episodes: [Episode], position: TimeInterval, duration: TimeInterval) {
         guard position.isFinite, duration.isFinite, duration > 0 else { return }
@@ -68,22 +75,100 @@ final class LibraryStore: ObservableObject {
         // The catalog returns episodes newest first; trailing filler is optional.
         let lastCanonEpisode = episodes.first { !$0.isFiller }
         let isFinished = anime.isCompleted && lastCanonEpisode.map { isSeen($0) } == true
-        let category: LibraryCategory = isFinished ? .watched : .watchingNow
+        let wasRewatching = self.category(for: anime) == .rewatching
+        let category: LibraryCategory = isFinished ? .watched : (wasRewatching ? .rewatching : .watchingNow)
+        if isFinished && wasRewatching {
+            var details = entryDetails[anime.id] ?? .init()
+            details.repeatCount += 1
+            entryDetails[anime.id] = details
+        }
         if self.category(for: anime) != category { setCategory(category, for: anime) }
     }
 
     func toggleFavorite(_ anime: Anime) {
-        setCategory(isFavorite(anime) ? nil : .favorites, for: anime)
+        if isFavorite(anime) {
+            favoriteAnimeIDs.remove(anime.id)
+            if category(for: anime) == .favorites { setCategory(nil, for: anime); return }
+        } else {
+            favoriteAnimeIDs.insert(anime.id)
+            if !isSaved(anime) { setCategory(.favorites, for: anime); return }
+        }
+        persistAndNotify()
+    }
+
+    var customListNames: [String] { Array(Set(remoteCustomListNames + entryDetails.values.flatMap(\.customLists))).sorted() }
+
+    func mergeCustomListNames(_ names: [String]) {
+        remoteCustomListNames = names
+        defaults.set(names, forKey: "library.customListNames")
+        objectWillChange.send()
+    }
+
+    func updateDetails(_ details: ListEntryDetails, for anime: Anime) {
+        var value = details
+        value.score = min(100, max(0, value.score)); value.repeatCount = max(0, value.repeatCount)
+        value.priority = min(5, max(0, value.priority))
+        value.customLists = Array(Set(value.customLists.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+        let now = Int(Date().timeIntervalSince1970)
+        value.createdAt = entryDetails[anime.id]?.createdAt ?? now; value.updatedAt = now
+        entryDetails[anime.id] = value
+        if !isSaved(anime) { setCategory(.watchLater, for: anime) } else { persistAndNotify() }
+    }
+
+    func setProgress(_ progress: Int, for anime: Anime) {
+        let target = max(0, progress)
+        for (id, record) in episodeWatchRecords where record.animeID == anime.id && record.episodeNumber > target {
+            episodeWatchRecords[id] = nil; seenEpisodeIDs.remove(id); seenTombstones.insert(id)
+            seenStatusChanged.send((id, false))
+        }
+        if let mediaID = Int(anime.id), target > 0 {
+            for number in 1...target {
+                let id = EpisodeKey(mediaID: mediaID, number: number).description
+                seenEpisodeIDs.insert(id); seenTombstones.remove(id)
+                episodeWatchRecords[id] = EpisodeWatchRecord(animeID: anime.id, episodeNumber: number)
+                seenStatusChanged.send((id, true))
+            }
+        }
+        resetWatchProgressAnimeIDs.insert(anime.id)
+        persistSeenAndNotify()
+    }
+
+    func mergeEntryDetails(_ values: [String: ListEntryDetails], preserving pending: Set<String>) {
+        for (id, details) in values where !pending.contains(id) { entryDetails[id] = details }
+        persistAndNotify()
+    }
+
+    func mergeRemoteFavorites(_ anime: [Anime], preserving pending: Set<String>, replace: Bool) {
+        let ids = Set(anime.map(\.id))
+        if replace {
+            favoriteAnimeIDs = favoriteAnimeIDs.filter { pending.contains($0) }.union(ids.subtracting(pending))
+            let removed = favorites.filter { libraryCategories[$0.id] == .favorites && !ids.contains($0.id) && !pending.contains($0.id) }.map(\.id)
+            favorites.removeAll { removed.contains($0.id) }
+            for id in removed { libraryCategories[id] = nil }
+        }
+        else { favoriteAnimeIDs.formUnion(ids.subtracting(pending)) }
+        for value in anime where !isSaved(value) && !favoriteTombstones.contains(value.id) {
+            favorites.append(value); libraryCategories[value.id] = .favorites
+        }
+        persistAndNotify()
     }
 
     func setCategory(_ category: LibraryCategory?, for anime: Anime) {
+        if category == .rewatching && self.category(for: anime) != .rewatching { _ = resetWatched(for: anime, episodeIDs: []) }
+        if self.category(for: anime) == .favorites { favoriteAnimeIDs.insert(anime.id) }
+        let now = Int(Date().timeIntervalSince1970)
+        var details = entryDetails[anime.id] ?? .init()
+        details.createdAt = details.createdAt ?? now; details.updatedAt = now
+        entryDetails[anime.id] = details
         favorites.removeAll { $0.id == anime.id }
         if let category {
+            if category == .favorites { favoriteAnimeIDs.insert(anime.id) }
             favorites.insert(anime, at: 0)
             libraryCategories[anime.id] = category
             favoriteTombstones.remove(anime.id)
         } else {
             libraryCategories.removeValue(forKey: anime.id)
+            favoriteAnimeIDs.remove(anime.id)
             favoriteTombstones.insert(anime.id)
         }
         persistAndNotify()
@@ -178,7 +263,8 @@ final class LibraryStore: ObservableObject {
         var changed = false
         for value in values where !favoriteTombstones.contains(value.anime.id) && !preserving.contains(value.anime.id) {
             let existing = libraryCategories[value.anime.id]
-            guard existing == nil || (replaceExisting && existing != .favorites && existing != value.category) else { continue }
+            guard existing == nil || replaceExisting else { continue }
+            if existing == .favorites { favoriteAnimeIDs.insert(value.anime.id) }
             favorites.removeAll { $0.id == value.anime.id }
             favorites.append(value.anime)
             libraryCategories[value.anime.id] = value.category
@@ -389,6 +475,8 @@ final class LibraryStore: ObservableObject {
     }
 
     private func persist() {
+        defaults.set(try? encoder.encode(entryDetails), forKey: "library.entryDetails")
+        defaults.set(try? encoder.encode(Array(favoriteAnimeIDs)), forKey: "library.favoriteAnimeIDs")
         defaults.set(try? encoder.encode(favorites), forKey: "library.favorites")
         defaults.set(try? encoder.encode(libraryCategories), forKey: "library.categories")
         defaults.set(try? encoder.encode(Array(seenEpisodeIDs)), forKey: "library.seen")

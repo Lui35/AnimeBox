@@ -114,6 +114,12 @@ class CompanionTests(unittest.TestCase):
             with patch.object(session, 'run_metadata', return_value=result), patch.object(pc.subprocess, 'Popen', side_effect=AssertionError('Must not prepare the full episode audio')):
                 session.prepare_stream()
                 self.assertTrue(session.lazy_audio)
+                audio.pop('duration')
+                audio['tags'] = {'DURATION': '00:23:47.620998'}
+                result.stdout = json.dumps({'streams': streams}).encode()
+                session.lazy_audio = False
+                session.prepare_stream()
+                self.assertTrue(session.lazy_audio, 'Matroska duration tags must permit verified AAC preload')
                 audio['duration'] = str(session.duration - 1)
                 result.stdout = json.dumps({'streams': streams}).encode()
                 with self.assertRaisesRegex(ValueError, 'foreground preparation'):
@@ -787,3 +793,25 @@ class TrackSelectionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MatroskaInputTests(unittest.TestCase):
+    def test_container_allowlist_preserves_direct_media_boundary(self):
+        self.assertTrue(pc.supported_container(b'\x1a\x45\xdf\xa3xxxx'))
+        self.assertTrue(pc.supported_container(b'xxxxftyp'))
+        self.assertFalse(pc.supported_container(b'#EXTM3U\n'))
+        for source in ('source.mkv', 'http://127.0.0.1:47999/' + 'a' * 32 + '/source.mp4'):
+            options = pc.input_options(source)
+            self.assertEqual(options[options.index('-format_whitelist') + 1], 'mov,matroska,webm')
+            self.assertNotIn('-f', options)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
+    def test_actual_matroska_audio_and_ass_use_safe_demuxer(self):
+        source = Path(__file__).resolve().parents[1] / 'AnimeBoxTests/Fixtures/Tracks.mkv'
+        duration, width, height = pc.probe(shutil.which('ffprobe'), source)
+        self.assertGreater(duration, 1)
+        self.assertGreater(width, 0)
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / 'captions.vtt'
+            subprocess.run(['ffmpeg', '-v', 'error', *pc.input_options(source), '-map', '0:s:0', '-c:s', 'webvtt', str(target)], capture_output=True, check=True)
+            self.assertIn('Prototype subtitle', target.read_text())

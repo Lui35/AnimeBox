@@ -54,11 +54,11 @@ struct HomeView: View {
     }
 
     private var continuationCandidates: [Anime] {
-        let saved = library.favorites.filter { library.category(for: $0) == .watchingNow }
+        let saved = library.favorites.filter { [LibraryCategory.watchingNow, .rewatching].contains(library.category(for: $0) ?? .favorites) }
         let recentlyOpened = model.playbackProgress.entries.isEmpty ? [] : library.recentAnime
         var included: Set<String> = []
         return (library.recentlyPlayedAnime + saved + recentlyOpened).filter {
-            library.category(for: $0) != .watched && included.insert($0.id).inserted
+            ![LibraryCategory.watched, .paused, .dropped].contains(library.category(for: $0)) && included.insert($0.id).inserted
         }
     }
 

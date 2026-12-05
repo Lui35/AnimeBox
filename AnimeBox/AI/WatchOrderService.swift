@@ -88,7 +88,7 @@ enum WatchOrderError: LocalizedError {
         switch self {
         case .catalogUnavailable(let title): "Could not load the episode list for \(title). Try again when connected; no episode ranges were guessed."
         case .catalogTooLarge: "This franchise has too much catalog data for one plan. Start from a smaller related group."
-        case .missingKey: "Add your personal Gemini API key in You → Gemini watch planner."
+        case .missingKey: "Add your personal Gemini API key in Settings → Gemini watch planner."
         case .invalidKey: "Gemini rejected this key or project access. Check the key in AI Studio and update it in Settings."
         case .rejectedRequest: "Gemini could not accept the research request. Check that your project has access to the supported model and search tools, then try again."
         case .quota: "Google rejected a planner request because of a project rate limit or quota. Check your project's active model and search limits in AI Studio."

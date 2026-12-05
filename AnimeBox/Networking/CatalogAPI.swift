@@ -219,11 +219,15 @@ struct CatalogMedia: Decodable {
     var status: String?; var startDate: DateValue?; var episodes: Int?; var nextAiringEpisode: Airing?
     var description: String?; var genres: [String]?; var duration: Int?; var format: String?
     var averageScore: Int?; var seasonYear: Int?; var studios: Studios?; var type: String?
-    static let fields = "id idMal type title { romaji english native } coverImage { large extraLarge } status startDate { year } episodes nextAiringEpisode { episode airingAt }"
+    var popularity: Int?
+    static let fields = "id idMal type title { romaji english native } coverImage { large extraLarge } status startDate { year } episodes format genres popularity nextAiringEpisode { episode airingAt }"
     var anime: Anime {
-        Anime(id: String(id), name: title.english ?? title.romaji ?? title.native ?? "Anime #\(id)",
+        var value = Anime(id: String(id), name: title.english ?? title.romaji ?? title.native ?? "Anime #\(id)",
             image: coverImage?.extraLarge ?? coverImage?.large,
             status: status == "FINISHED" ? "Completed" : (status == "RELEASING" ? "Ongoing" : status?.capitalized),
             year: startDate?.year.map(String.init), keywords: [title.romaji, title.native].compactMap { $0 }.joined(separator: " "))
+        value.titleEnglish = title.english; value.titleRomaji = title.romaji; value.titleNative = title.native
+        value.format = format; value.genres = genres; value.totalEpisodes = episodes; value.popularity = popularity; value.airingStatus = status
+        return value
     }
 }
