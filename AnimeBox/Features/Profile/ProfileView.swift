@@ -30,7 +30,6 @@ struct ProfileView: View {
                     }
                     Section {
                         settingsRow("AniList", subtitle: model.aniList.isConnected ? model.aniList.status : "Your lists, ratings and progress", icon: "person.crop.circle.fill", status: model.aniList.isConnected ? "Connected" : "Connect") { showingAniList = true }
-                        settingsRow("Playback sources", subtitle: "AIOStreams and TorBox", icon: "play.rectangle.fill", status: sourceConnected ? "Ready" : "Set up") { showingSources = true }
                     } header: { Text("Accounts & connections") } footer: {
                         Text("Your private links and access tokens stay in this app’s Keychain.")
                     }
@@ -41,9 +40,6 @@ struct ProfileView: View {
                         Picker("Preferred subtitles", selection: $subtitleLanguage) {
                             Text("Arabic").tag("ar"); Text("English").tag("en"); Text("Japanese").tag("ja"); Text("Off").tag("off")
                         }
-                        NavigationLink { SubtitleAddonSettingsView() } label: {
-                            rowLabel("Online subtitles", subtitle: subtitleAddonEnabled ? "OpenSubtitles or your subtitle addon" : "Automatic lookup is off", icon: "captions.bubble.fill")
-                        }
                         settingsRow("PC enhancement", subtitle: pc.pairing == nil ? "Pair a PC for Anime4K A+A HQ" : pc.name + " · " + HomePCQuality.title(for: pc.resolution), icon: "desktopcomputer", status: pc.pairing == nil ? "Set up" : "Paired") { showingHomePC = true }
                         Toggle(isOn: $skipFillerEpisodes) {
                             rowLabel("Skip filler on tap", subtitle: "Hold Play Next to include fillers", icon: "forward.end.fill")
@@ -51,6 +47,18 @@ struct ProfileView: View {
                         Toggle(isOn: $blurUnwatchedThumbnails) {
                             rowLabel("Hide unwatched thumbnails", subtitle: "Keep upcoming episodes spoiler-free", icon: "eye.slash.fill")
                         }
+                    }
+                    Section {
+                        settingsRow("AIOStreams", subtitle: "Playback sources · TorBox", icon: "play.rectangle.fill", status: sourceConnected ? "Ready" : "Set up") { showingSources = true }
+                        NavigationLink { SubtitleAddonSettingsView() } label: {
+                            HStack {
+                                rowLabel(SubtitleAddonCredentials.manifest == SubtitleAddons.defaultManifest ? "OpenSubtitles v3" : "Subtitle add-on", subtitle: "Subtitle results in the player", icon: "captions.bubble.fill")
+                                Spacer(minLength: 8)
+                                Text(subtitleAddonEnabled ? "Enabled" : "Off").font(.caption.weight(.medium)).foregroundStyle(CloudTheme.amber)
+                            }
+                        }
+                    } header: { Text("Add-ons") } footer: {
+                        Text("OpenSubtitles v3 is included by default. Browse and switch subtitle releases in the player. Private add-on links stay in Keychain.")
                     }
                     Section("Planning") {
                         settingsRow("Watch planner", subtitle: "Optional Gemini research and saved routes", icon: "list.number") { showingGemini = true }
@@ -255,9 +263,9 @@ private struct SubtitleAddonSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Find preferred subtitles online", isOn: $enabled)
+                Toggle("Enable subtitle add-on", isOn: $enabled)
             } footer: {
-                Text("When your preferred language is missing from the video, AnimeBox looks for episode-matched subtitles. Existing tracks and manual selection remain available.")
+                Text("When enabled, missing preferred subtitles are searched automatically. Open the player’s Subtitles panel to browse all languages, compare releases and switch results. Embedded and saved tracks remain available when the add-on is off.")
             }
             Section {
                 SecureField("Subtitle addon manifest URL", text: $manifest).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
@@ -280,6 +288,6 @@ private struct SubtitleAddonSettingsView: View {
             } header: { Text("Provider") } footer: {
                 Text("The official OpenSubtitles v3 addon works without adding an API key here. Other compatible subtitle addon manifests can be pasted above and are stored in Keychain. Only episode identity and file matching hints are sent; video links and playback credentials are not shared. Subtitle availability and timing vary by release.")
             }
-        }.navigationTitle("Online subtitles").navigationBarTitleDisplayMode(.inline).tint(CloudTheme.amber)
+        }.navigationTitle("Subtitle add-on").navigationBarTitleDisplayMode(.inline).tint(CloudTheme.amber)
     }
 }

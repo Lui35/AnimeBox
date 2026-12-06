@@ -25,6 +25,11 @@ struct PlaybackFixture: View {
                 let defaults = UserDefaults.standard
                 defaults.set(false, forKey: "playback.prefersFullscreen")
                 defaults.set("off", forKey: "playback.anime4k.mode")
+                defaults.set("ar", forKey: "playback.subtitleLanguage")
+                defaults.set(20.0, forKey: "playback.subtitleSize")
+                defaults.set(70.0, forKey: "playback.subtitleBottom")
+                defaults.set("fit", forKey: "playback.videoFit")
+                for id in ["ui-ar-a", "ui-ar-b"] { defaults.removeObject(forKey: SubtitleTimingStore.key(episode: episode.id, release: "ui-release", subtitle: id)) }
                 let directory = URL.applicationSupportDirectory.appending(path: "EpisodeDownloads")
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let file = directory.appending(path: "fixture.mp4")
@@ -34,7 +39,15 @@ struct PlaybackFixture: View {
                 }
                 var record = EpisodeDownload(anime: anime, episode: episode, catalogPosition: 0, finalCanonEpisode: episode)
                 record.relativePath = "fixture.mp4"; record.status = .ready
+                record.sourceReleaseKey = "ui-release"
                 defaults.set(try JSONEncoder().encode([record.id: record]), forKey: "downloads.episodes")
+                let subtitles = [
+                    CachedSubtitle(id: "ui-ar-a", language: "ar", cues: [.init(start: 0, end: 30, text: "مرحباً بكم في أنمي بوكس")], releaseKey: "ui-release", name: "Release A · Arabic", match: .filename),
+                    CachedSubtitle(id: "ui-ar-b", language: "ar", cues: [.init(start: 3, end: 30, text: "هذه ترجمة الإصدار الآخر")], releaseKey: "ui-release", name: "Release B · Arabic", match: .unverified)
+                ]
+                let subtitleFile = SubtitleCache.location(episode.id)
+                try FileManager.default.createDirectory(at: subtitleFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(subtitles).write(to: subtitleFile)
                 let config = URLSessionConfiguration.ephemeral
                 config.protocolClasses = [PlaybackFixtureProtocol.self]
                 let api = CatalogAPI(session: URLSession(configuration: config), manifest: URL(string: "https://fixture.invalid/manifest.json")!)
@@ -56,7 +69,9 @@ final class PlaybackFixtureProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let text: String
-        if request.url?.host == "api.ani.zip" {
+        if request.url?.host == "opensubtitles-v3.strem.io" {
+            text = request.url?.lastPathComponent == "manifest.json" ? #"{"resources":["subtitles"],"types":["series"],"idPrefixes":["kitsu:"]}"# : #"{"subtitles":[]}"#
+        } else if request.url?.host == "api.ani.zip" {
             text = #"{"mappings":{"anilist_id":16498,"kitsu_id":7442}}"#
         } else if request.url?.host == "fixture.invalid" {
             text = #"{"streams":[{"url":"https://example.invalid/sample.mp4","name":"Generated fixture"}]}"#

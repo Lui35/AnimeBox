@@ -19,9 +19,11 @@ final class InterfaceUITests: XCTestCase {
         app.buttons["Cancel"].tap()
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Playback sources"].exists)
         capture(app, "Settings")
         app.swipeUp()
+        XCTAssertTrue(app.staticTexts["AIOStreams"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["OpenSubtitles v3"].exists)
+        capture(app, "Add-ons settings")
         capture(app, "Settings storage and about")
     }
     @MainActor func testCompactCatchUpEpisodeRowsAndSearch() {

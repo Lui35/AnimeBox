@@ -49,4 +49,4 @@ done
 cd "$test_root"
 xcodegen generate
 printf 'Playback test artifacts: %s\n' "$test_root"
-xcodebuild test -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$simulator_id" -parallel-testing-enabled NO -derivedDataPath DerivedData -resultBundlePath Playback.xcresult -skipPackagePluginValidation -only-testing:PlaybackUITests
+xcodebuild test -jobs 2 -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$simulator_id" -parallel-testing-enabled NO -derivedDataPath DerivedData -resultBundlePath Playback.xcresult -skipPackagePluginValidation "-only-testing:${PLAYBACK_UI_TEST:-PlaybackUITests}"
