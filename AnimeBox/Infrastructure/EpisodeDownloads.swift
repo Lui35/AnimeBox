@@ -9,7 +9,7 @@ struct EpisodeDownload: Codable, Identifiable {
 
     var id: String { episode.id }
     let anime: Anime
-    let episode: Episode
+    var episode: Episode
     let catalogPosition: Int
     let finalCanonEpisode: Episode?
     var transferID = UUID()
@@ -17,8 +17,10 @@ struct EpisodeDownload: Codable, Identifiable {
     var relativePath: String?
     var enhancedRelativePath: String?
     var enhancedResolution: String?
+    var enhancedReleaseKey: String? = nil
     var isHLS = false
     var failure: String?
+    var sourceReleaseKey: String? = nil
 }
 
 @MainActor
@@ -77,7 +79,20 @@ final class EpisodeDownloads: NSObject, ObservableObject {
 
     func rememberCatalog(_ episodes: [Episode], for animeID: String) {
         guard !episodes.isEmpty else { return }
-        catalogs[animeID] = DownloadEpisodeCatalog.merge(episodes, records: [])
+        let old = Dictionary(uniqueKeysWithValues: (catalogs[animeID] ?? []).map { ($0.id, $0) })
+        let merged = episodes.map { episode in
+            var value = episode
+            if value.filer == nil { value.filer = old[value.id]?.filer }
+            return value
+        }
+        catalogs[animeID] = DownloadEpisodeCatalog.merge(merged, records: [])
+        let flags = Dictionary(uniqueKeysWithValues: merged.compactMap { episode in episode.filer.map { (episode.id, $0) } })
+        for (id, record) in records where record.anime.id == animeID {
+            if let flag = flags[id], flag != record.episode.filer {
+                var updated = record; updated.episode.filer = flag; records[id] = updated
+            }
+        }
+        persist()
         persistCatalogs()
     }
 
@@ -210,7 +225,7 @@ final class EpisodeDownloads: NSObject, ObservableObject {
         originalURL(for: episodeID) ?? (originalOnly ? nil : enhancedURL(for: episodeID))
     }
 
-    func storeEnhancedCopy(_ file: URL, anime: Anime, episode: Episode, position: Int, resolution: String) throws {
+    func storeEnhancedCopy(_ file: URL, anime: Anime, episode: Episode, position: Int, resolution: String, releaseKey: String? = nil) throws {
         if let record = records[episode.id], record.status != .ready {
             throw HomePCError.message("Wait for the original episode download to finish first.")
         }
@@ -222,6 +237,7 @@ final class EpisodeDownloads: NSObject, ObservableObject {
         try FileManager.default.moveItem(at: file, to: directory.appending(path: path))
         record.enhancedRelativePath = path
         record.enhancedResolution = resolution
+        record.enhancedReleaseKey = releaseKey
         record.status = .ready
         save(record)
         if let oldPath { try? FileManager.default.removeItem(at: directory.appending(path: oldPath)) }
@@ -332,7 +348,7 @@ final class EpisodeDownloads: NSObject, ObservableObject {
                 let candidates = try await api.playbackSources(epID: record.id)
                 guard let candidate = candidates.first(where: { $0.headers.isEmpty }) else { throw APIError.emptyPlayback }
                 let source = PlaybackSource(url: candidate.url, note: candidate.title)
-                for track in candidate.subtitles { _ = try? await SubtitleCache.fetch(track, episodeID: record.id) }
+                for track in candidate.subtitles { _ = try? await SubtitleCache.fetch(track, episodeID: record.id, releaseKey: candidate.cacheKey) }
                 let (url, isHLS) = await Self.downloadSource(source.url)
                 let configuration: AVAssetDownloadConfiguration?
                 if isHLS {
@@ -357,10 +373,15 @@ final class EpisodeDownloads: NSObject, ObservableObject {
                 var downloading = record
                 downloading.status = .downloading
                 downloading.isHLS = isHLS
+                downloading.sourceReleaseKey = candidate.cacheKey
                 task.taskDescription = record.transferID.uuidString
                 save(downloading)
                 observe(task, for: downloading)
                 task.resume()
+                if PlaybackPreferences.subtitleAddonEnabled, PlaybackPreferences.subtitleLanguage() != "off",
+                   let tracks = try? await api.subtitleSources(epID: record.id, source: candidate), let track = tracks.first {
+                    _ = try? await SubtitleCache.fetch(track, episodeID: record.id, releaseKey: candidate.cacheKey)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 fail(record, with: error)

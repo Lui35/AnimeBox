@@ -1,15 +1,20 @@
 import AVFoundation
 import Metal
 import XCTest
+import UIKit
 @testable import AnimeBox
 
 final class PlaybackMediaTests: XCTestCase {
     @MainActor
     func testRealMP4AudioAndEmbeddedSubtitleReachSharedOverlay() async throws {
+        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try AVAudioSession.sharedInstance().setActive(true)
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Tracks", withExtension: "mp4"))
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
-        let player = AVPlayer(playerItem: item)
+        let player = AVPlayer()
+        PlaybackTestClock.configure(player)
+        player.replaceCurrentItem(with: item)
         let tracks = PlaybackTracks()
         defer { tracks.detach(); player.pause(); player.replaceCurrentItem(with: nil) }
         await tracks.attach(player: player, episodeID: "fixture:media-tracks", subtitles: [])
@@ -30,6 +35,8 @@ final class PlaybackMediaTests: XCTestCase {
 
     @MainActor
     func testMatroskaUsesNativeAudioSubtitleOverlayAndVideoOutput() async throws {
+        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try AVAudioSession.sharedInstance().setActive(true)
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Tracks", withExtension: "mkv"))
         XCTAssertTrue(MatroskaPlayback.isMatroska(url))
         try await MatroskaPlayback.validateDownload(url)
@@ -39,7 +46,9 @@ final class PlaybackMediaTests: XCTestCase {
         let item = AVPlayerItem(asset: remux.asset)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         item.add(output)
-        let player = AVPlayer(playerItem: item)
+        let player = AVPlayer()
+        PlaybackTestClock.configure(player)
+        player.replaceCurrentItem(with: item)
         let tracks = PlaybackTracks()
         defer { tracks.detach(); player.pause(); player.replaceCurrentItem(with: nil); withExtendedLifetime(remux) {} }
         await tracks.attach(player: player, episodeID: "fixture:mkv-tracks", subtitles: [])
@@ -71,7 +80,9 @@ final class PlaybackMediaTests: XCTestCase {
         let item = AVPlayerItem(asset: remux.asset)
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
         item.add(output)
-        let player = AVPlayer(playerItem: item)
+        let player = AVPlayer()
+        PlaybackTestClock.configure(player)
+        player.replaceCurrentItem(with: item)
         player.isMuted = true
         defer { player.pause(); player.replaceCurrentItem(with: nil); withExtendedLifetime(remux) {} }
         let tracks = PlaybackTracks()
@@ -95,5 +106,34 @@ final class PlaybackMediaTests: XCTestCase {
         let result = await Anime4KBenchmarkRunner.measure(mode: .modeAFast, targetWidth: 1280, targetHeight: 720)
         XCTAssertNil(result.errorDescription, result.errorDescription ?? "")
         XCTAssertNotNil(result.averageMilliseconds)
+    }
+}
+
+@MainActor
+final class PlaybackTestSurface {
+    private let window: UIWindow
+    private let layer: AVPlayerLayer
+    private let previousWindow: UIWindow?
+    init(player: AVPlayer) {
+        previousWindow = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else { window = UIWindow(frame: UIScreen.main.bounds) }
+        let controller = UIViewController()
+        layer = AVPlayerLayer(player: player)
+        layer.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+        controller.view.layer.addSublayer(layer)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+    }
+    func close() { layer.player = nil; window.isHidden = true; previousWindow?.makeKeyAndVisible() }
+}
+
+enum PlaybackTestClock {
+    static func configure(_ player: AVPlayer) {
+        #if targetEnvironment(simulator)
+        // Headless simulator audio clocks can stall; this checks video/subtitle timing, not device A/V drift.
+        player.sourceClock = CMClockGetHostTimeClock()
+        #endif
     }
 }

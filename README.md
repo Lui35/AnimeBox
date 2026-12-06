@@ -71,3 +71,13 @@ python3 Scripts/generate-source.py Build/Unsigned/AnimeBox-unsigned.ipa \
 The vendored Anime4K package retains its [license](ThirdParty/anime4k-metal/LICENSE) and [third-party notices](ThirdParty/anime4k-metal/THIRD-PARTY.md).
 
 The Matroska engine uses [GMPlayerKit](ThirdParty/gm-player/UPSTREAM.md) (MIT) and a checksum-pinned LGPL FFmpeg build. See [build/relink details](ThirdParty/gm-player/FFMPEG-LINKING.md). Private test configuration belongs only in ignored `.env`; it is never included in app builds.
+
+## Browsing and language preferences (v0.2.1)
+
+Episode rows show the episode number, keeping long titles from resizing cards. Home’s Daily catch-up is a compact summary link; open it for the full list. Discover ignores cancelled/stale searches and retries transient read failures.
+
+Settings → Playback defaults to Japanese audio and Arabic subtitles. The native player chooses available matching tracks; PC enhancement supports the same preference and keeps manual choices. Use the updated companion for automatic language selection; older companions can fall back to named track selection. Codec availability still depends on the release.
+
+Settings → Online subtitles enables the official OpenSubtitles v3 addon or a compatible subtitle manifest. If preferred text subtitles are missing, the player uses an explicit episode mapping to look online. Media URLs and AIO credentials are never sent to subtitle providers. Release hints help matching; availability and timing vary. Downloaded/selected sidecars are cached per release, including enhanced offline copies.
+
+Filler metadata uses the verified MAL identity with Jikan and a source-attributed fallback snapshot for Black Clover, Naruto, Naruto Shippuden, Bleach and One Piece. Pure filler gets a badge; mixed canon/filler stays in the watch order. Unclassified episodes remain unknown. The live guide refreshes in the background so service outages do not delay playback.

@@ -178,12 +178,16 @@ struct AnimeDetailView: View {
 
     private func load(forceRefresh: Bool = false) async {
         library.recordOpened(anime)
-        let loadedDetail = try? await model.api.animeDetail(id: anime.id, forceRefresh: forceRefresh)
+        let loadedDetail = try? await model.api.animeDetail(id: anime.id, forceRefresh: forceRefresh, includeEpisodeGuide: false)
         detail = loadedDetail ?? detail
         if let episodes = loadedDetail?.episodes {
             model.applyAniListProgress(to: anime, episodes: episodes)
         }
         isLoading = false
+        if let enriched = await model.api.refreshEpisodeGuide(id: anime.id, forceRefresh: forceRefresh), !Task.isCancelled {
+            detail = enriched
+            model.downloads.rememberCatalog(enriched.episodes, for: anime.id)
+        }
     }
 
     private func updateNavigationVisibility(for offset: CGFloat) {
@@ -509,7 +513,13 @@ struct EpisodeRow: View {
                 HStack(spacing: 13) {
                     thumbnail
                     VStack(alignment: .leading, spacing: 7) {
-                        Text(episode.name).font(.headline).multilineTextAlignment(.leading)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text(episode.displayTitle).font(.headline).lineLimit(1)
+                                if episode.isFiller { EpisodeTypeBadge(episode: episode) }
+                            }
+                            Text(episode.displayTitle).font(.headline).lineLimit(1)
+                        }
                         VStack(alignment: .leading, spacing: 7) { episodeStatus }
                             .font(.caption)
                     }
@@ -518,6 +528,7 @@ struct EpisodeRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("play-episode-\(episode.id)")
             .disabled(!canPlay && !canRetry)
             .accessibilityElement(children: .combine)
             .accessibilityValue("\(displayedIsSeen ? "Watched" : "Unwatched"), \(episode.episodeTypeLabel) episode")
@@ -548,7 +559,7 @@ struct EpisodeRow: View {
                     .foregroundStyle(CloudTheme.muted)
                     .frame(width: 44, height: 52)
             }
-            .accessibilityLabel("Options for \(episode.name)")
+            .accessibilityLabel("Options for \(episode.displayTitle)")
         }
         .padding(10)
     }
@@ -636,7 +647,11 @@ struct PlayerSheet: View {
     @StateObject private var tracks = PlaybackTracks()
     @State private var pcAudioTracks: [HomePCTrack] = []
     @State private var pcSubtitleTracks: [HomePCTrack] = []
-    @State private var pcAudioIndex = 0
+    @State private var pcAudioIndex = -1
+    @State private var pcAudioLanguage: String?
+    @State private var currentPlaybackReleaseKey: String?
+    @State private var pcReleaseKey: String?
+    @State private var subtitleSearchTask: Task<Void, Never>?
     @State private var sources: [StreamCandidate] = []
     @State private var selectedSource: StreamCandidate?
     @State private var forceStream = false
@@ -787,7 +802,7 @@ struct PlayerSheet: View {
             .overlay(alignment: .bottom) {
                 if showingUpNext { upNextPanel.transition(.move(edge: .bottom).combined(with: .opacity)) }
             }
-            .navigationTitle(episode.name)
+            .navigationTitle(episode.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -874,7 +889,7 @@ struct PlayerSheet: View {
         .sheet(isPresented: $savingEnhanced) {
             HomePCSaveView(existing: homePCSession, makeSession: createPCSession) { file, resolution in
                 try model.downloads.storeEnhancedCopy(file, anime: anime, episode: episode,
-                    position: episodes.firstIndex(where: { $0.id == episode.id }) ?? 0, resolution: resolution)
+                    position: episodes.firstIndex(where: { $0.id == episode.id }) ?? 0, resolution: resolution, releaseKey: currentPlaybackReleaseKey)
                 model.downloads.rememberCatalog(episodes, for: anime.id)
             }
         }
@@ -924,12 +939,13 @@ struct PlayerSheet: View {
 
     private var playbackSettingsMenu: some View {
         Menu {
-            PlaybackTrackMenus(tracks: tracks)
+            PlaybackTrackMenus(tracks: tracks, findSubtitles: { startSubtitleLookup(force: true) })
             if !sources.isEmpty {
                 Menu("Playback source") {
                     ForEach(sources) { source in
                         Button(source.title.isEmpty ? "Direct video" : source.title) {
                             selectedSource = source
+                            pcAudioIndex = -1; pcAudioLanguage = nil
                             forceStream = true
                             tearDownPlayer(deactivateAudio: false)
                             retryToken = UUID()
@@ -949,7 +965,7 @@ struct PlayerSheet: View {
                             Task {
                                 do {
                                     guard let session = homePCSession else { return }
-                                    let subtitle = try await session.subtitle(index: track.index, episodeID: episode.id, name: track.name)
+                                    let subtitle = try await session.subtitle(index: track.index, episodeID: episode.id, name: track.name, language: track.language, releaseKey: currentPlaybackReleaseKey)
                                     guard session === homePCSession else { return }
                                     tracks.selectCached(subtitle)
                                 } catch { tracks.error = "Could not extract this PC subtitle." }
@@ -1033,7 +1049,7 @@ struct PlayerSheet: View {
     }
 
     private func playOnPC(resolution: String) {
-        if !usesHomePC { pcAudioIndex = tracks.selectedAudioIndex }
+        if !usesHomePC { pcAudioIndex = -1; pcAudioLanguage = tracks.userChoseAudio ? tracks.selectedAudioLanguage : nil }
         HomePCSettings.shared.resolution = resolution
         forceHomePC = true
         bypassHomePC = false
@@ -1050,19 +1066,21 @@ struct PlayerSheet: View {
         let resolution = HomePCSettings.shared.resolution
         let cacheKey = "homePC.releaseCache." + episode.id
         if selectedSource == nil, let identity = UserDefaults.standard.string(forKey: cacheKey),
-           let cached = try await HomePCPlayback.cached(episodeID: identity, pairing: pairing, resolution: resolution, audioTrack: pcAudioIndex) {
+           let cached = try await HomePCPlayback.cached(episodeID: identity, pairing: pairing, resolution: resolution, audioTrack: pcAudioIndex, audioLanguage: pcAudioLanguage ?? PlaybackPreferences.audioLanguage()) {
+            pcReleaseKey = identity.split(separator: ":").last.map(String.init)
             return cached
         }
         preparationMessage = "Getting a video link for your PC…"
         if sources.isEmpty { sources = try await model.api.playbackSources(epID: episode.id) }
         guard let candidate = selectedSource ?? sources.first(where: { $0.isPCCompatible }), candidate.isPCCompatible else {
-            throw APIError.message("PC enhancement currently needs a direct MP4 source. Select a compatible source in Playback source.")
+            throw APIError.message("PC enhancement needs a direct MP4 or MKV source. Select a compatible source in Playback source.")
         }
         selectedSource = candidate
+        pcReleaseKey = candidate.cacheKey
         let cacheID = episode.id + ":" + candidate.cacheKey
         UserDefaults.standard.set(cacheID, forKey: cacheKey)
-        if let cached = try await HomePCPlayback.cached(episodeID: cacheID, pairing: pairing, resolution: resolution, audioTrack: pcAudioIndex) { return cached }
-        return try await HomePCPlayback.create(source: candidate.url, pairing: pairing, episodeID: cacheID, resolution: resolution, audioTrack: pcAudioIndex)
+        if let cached = try await HomePCPlayback.cached(episodeID: cacheID, pairing: pairing, resolution: resolution, audioTrack: pcAudioIndex, audioLanguage: pcAudioLanguage ?? PlaybackPreferences.audioLanguage()) { return cached }
+        return try await HomePCPlayback.create(source: candidate.url, pairing: pairing, episodeID: cacheID, resolution: resolution, audioTrack: pcAudioIndex, audioLanguage: pcAudioLanguage ?? PlaybackPreferences.audioLanguage())
     }
 
     private func continueOriginalPlayback() {
@@ -1139,6 +1157,15 @@ struct PlayerSheet: View {
             guard requestIsCurrent(requestID) else { return }
             if usesHomePC, let session = homePCSession, let info = try? await session.tracks() {
                 pcAudioTracks = info.audioTracks ?? []; pcSubtitleTracks = info.subtitleTracks ?? []
+                let preferred = pcAudioLanguage ?? PlaybackPreferences.audioLanguage()
+                if pcAudioIndex < 0, let chosen = pcAudioTracks.first(where: { TrackLanguage.matches($0.language, name: $0.name, preferred: preferred) }), chosen.index != (info.selectedAudioIndex ?? 0) {
+                    // Older companions expose names but do not accept automatic language selection.
+                    session.stop(); pcAudioIndex = chosen.index
+                    let replacement = try await createPCSession()
+                    guard requestIsCurrent(requestID) else { replacement.stop(); return }
+                    homePCSession = replacement
+                    url = try await replacement.prepare { message in if requestIsCurrent(requestID) { preparationMessage = message } }
+                }
             }
             let headers = usesHomePC || url.isFileURL ? [:] : (selectedSource?.headers ?? [:])
             guard headers.isEmpty else { throw APIError.message("This source requires custom media headers. Choose a proxied TorBox MP4/HLS source in AIOStreams.") }
@@ -1181,9 +1208,15 @@ struct PlayerSheet: View {
                 if player === newPlayer { tearDownPlayer() }
                 return
             }
-            await tracks.attach(player: newPlayer, episodeID: episode.id, subtitles: selectedSource?.subtitles ?? [])
+            let download = model.downloads.records[episode.id]
+            currentPlaybackReleaseKey = url.isFileURL
+                ? (url == model.downloads.enhancedURL(for: episode.id) ? download?.enhancedReleaseKey : download?.sourceReleaseKey)
+                : (selectedSource?.cacheKey ?? pcReleaseKey)
+            await tracks.attach(player: newPlayer, episodeID: episode.id, subtitles: selectedSource?.subtitles ?? [], releaseKey: currentPlaybackReleaseKey)
             guard requestIsCurrent(requestID) else { return }
+            if usesHomePC { tracks.audioNotice = nil }
             newPlayer.play()
+            startSubtitleLookup()
         } catch is CancellationError {
             return
         } catch {
@@ -1192,6 +1225,33 @@ struct PlayerSheet: View {
             homePCSession = nil
             self.error = playbackMessage(for: error)
             updateDisplaySleep()
+        }
+    }
+
+    private func startSubtitleLookup(force: Bool = false) {
+        guard player != nil, PlaybackPreferences.subtitleAddonEnabled, PlaybackPreferences.subtitleLanguage() != "off",
+              force || tracks.needsSubtitleLookup else { return }
+        subtitleSearchTask?.cancel()
+        let requestID = retryToken
+        let source = selectedSource
+        tracks.isFindingSubtitles = true; tracks.subtitleStatus = nil
+        subtitleSearchTask = Task {
+            do {
+                if !force, let session = homePCSession,
+                   let match = pcSubtitleTracks.first(where: { TrackLanguage.matches($0.language, name: $0.name, preferred: PlaybackPreferences.subtitleLanguage()) }),
+                   let subtitle = try? await session.subtitle(index: match.index, episodeID: episode.id, name: match.name, language: match.language, releaseKey: currentPlaybackReleaseKey) {
+                    guard requestIsCurrent(requestID) else { return }
+                    tracks.addPreferredCachedSubtitle(subtitle)
+                    return
+                }
+                let values = try await model.api.subtitleSources(epID: episode.id, source: source)
+                guard requestIsCurrent(requestID) else { return }
+                tracks.addOnlineSubtitles(values)
+            } catch {
+                guard requestIsCurrent(requestID) else { return }
+                tracks.isFindingSubtitles = false
+                tracks.subtitleStatus = "Online subtitles are unavailable. Try again or choose an existing track."
+            }
         }
     }
 
@@ -1259,7 +1319,7 @@ struct PlayerSheet: View {
     }
 
     private func playEpisode(_ nextEpisode: Episode) {
-        sources = []; selectedSource = nil; forceStream = false; pcAudioIndex = 0
+        sources = []; selectedSource = nil; forceStream = false; pcAudioIndex = -1; pcAudioLanguage = nil
         guard player != nil else { return }
         tearDownPlayer(deactivateAudio: false, preservePreload: true)
         if !showingUpNext {
@@ -1396,6 +1456,7 @@ struct PlayerSheet: View {
     }
 
     private func tearDownPlayer(deactivateAudio: Bool = true, preservePreload: Bool = false) {
+        subtitleSearchTask?.cancel(); subtitleSearchTask = nil
         tracks.detach()
         introSkip = nil
         outroSkip = nil
@@ -1602,7 +1663,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                 HStack {
                     VStack(spacing: 3) {
                         Text(animeName).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(episode.name).font(.caption).lineLimit(1)
+                        Text(episode.displayTitle).font(.caption).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 8)

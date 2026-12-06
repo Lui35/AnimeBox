@@ -39,6 +39,7 @@ struct StreamSubtitle: Decodable, Hashable, Identifiable, Sendable {
     var id: String
     var url: URL
     var lang: String
+    var name: String? = nil
 }
 
 struct StreamCandidate: Identifiable, Hashable, Sendable {
@@ -48,6 +49,8 @@ struct StreamCandidate: Identifiable, Hashable, Sendable {
     var subtitles: [StreamSubtitle]
     var headers: [String: String]
     var filename: String? = nil
+    var videoHash: String? = nil
+    var videoSize: Int64? = nil
     var cacheKey: String {
         let value = (url.host ?? "") + url.path + title
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -114,7 +117,19 @@ struct AIOStreamsClient {
     static func decode(_ data: Data) throws -> [StreamCandidate] {
         struct Response: Decodable { var streams: [Stream] }
         struct Stream: Decodable {
-            struct Hints: Decodable { struct Headers: Decodable { var request: [String: String]? }; var proxyHeaders: Headers?; var filename: String? }
+            struct Hints: Decodable {
+                struct Headers: Decodable { var request: [String: String]? }
+                var proxyHeaders: Headers?; var filename: String?; var videoHash: String?; var videoSize: Int64?
+                enum CodingKeys: String, CodingKey { case proxyHeaders, filename, videoHash, videoSize }
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    proxyHeaders = try c.decodeIfPresent(Headers.self, forKey: .proxyHeaders)
+                    filename = try c.decodeIfPresent(String.self, forKey: .filename)
+                    videoHash = try c.decodeIfPresent(String.self, forKey: .videoHash)
+                    if let number = try? c.decode(Int64.self, forKey: .videoSize) { videoSize = number }
+                    else if let text = try? c.decode(String.self, forKey: .videoSize) { videoSize = Int64(text) }
+                }
+            }
             var url: String?; var name: String?; var title: String?; var description: String?
             var subtitles: [StreamSubtitle]?; var behaviorHints: Hints?
         }
@@ -123,10 +138,16 @@ struct AIOStreamsClient {
         let streams = response.streams.compactMap { row -> StreamCandidate? in
             guard let value = row.url, let url = URL(string: value), url.scheme == "https", url.host != nil, seen.insert(url).inserted else { return nil }
             return StreamCandidate(url: url, title: [row.name, row.description ?? row.title].compactMap { $0 }.joined(separator: " · "),
-                subtitles: (row.subtitles ?? []).filter { $0.url.scheme == "https" }, headers: row.behaviorHints?.proxyHeaders?.request ?? [:], filename: row.behaviorHints?.filename)
+                subtitles: (row.subtitles ?? []).filter { $0.url.scheme == "https" }, headers: row.behaviorHints?.proxyHeaders?.request ?? [:], filename: row.behaviorHints?.filename, videoHash: row.behaviorHints?.videoHash, videoSize: row.behaviorHints?.videoSize)
         }
         guard !streams.isEmpty else { throw APIError.emptyPlayback }
-        return streams.enumerated().sorted { $0.element.compatibilityRank == $1.element.compatibilityRank ? $0.offset < $1.offset : $0.element.compatibilityRank < $1.element.compatibilityRank }.map(\.element)
+        let preferred = PlaybackPreferences.audioLanguage()
+        func rank(_ source: StreamCandidate) -> Int {
+            let metadata = source.title + " " + (source.filename ?? "")
+            let languageRank = TrackLanguage.matches(nil, name: metadata, preferred: preferred) ? 0 : 1
+            return (source.compatibilityRank <= 2 ? languageRank * 10 : 30) + source.compatibilityRank
+        }
+        return streams.enumerated().sorted { rank($0.element) == rank($1.element) ? $0.offset < $1.offset : rank($0.element) < rank($1.element) }.map(\.element)
     }
 }
 

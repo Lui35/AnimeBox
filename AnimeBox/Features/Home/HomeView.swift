@@ -204,12 +204,12 @@ private struct ContinueWatchingCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("View details for \(anime.name)")
-            .accessibilityValue(playback.episode.name)
+            .accessibilityValue(playback.episode.displayTitle)
             VStack(alignment: .leading, spacing: 12) {
                 Group {
                     Text("CONTINUE WATCHING").font(.caption.weight(.black)).tracking(1.8).foregroundStyle(CloudTheme.cyan)
                     Text(anime.name).font(.system(size: 34, weight: .black, design: .rounded)).lineLimit(3)
-                    Text(playback.episode.name).font(.subheadline).foregroundStyle(.white.opacity(0.78))
+                    Text(playback.episode.displayTitle).font(.subheadline).foregroundStyle(.white.opacity(0.78))
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)

@@ -17,19 +17,20 @@ from urllib.parse import urlencode
 import companion as pc
 
 
-def main(intro_ui=False, tracks_ui=False, matroska=False, opus=False):
+def main(intro_ui=False, tracks_ui=False, matroska=False, opus=False, language_defaults=False):
+    tracks_ui = tracks_ui or language_defaults
     with tempfile.TemporaryDirectory(prefix='animebox-fixture-') as temporary:
         root = Path(temporary)
         fixture = root / ('sample.mkv' if matroska else 'sample.mp4')
         command = ['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24']
         if tracks_ui:
             subtitles = root / 'tracks.srt'
-            subtitles.write_text('1\n00:00:00,500 --> ' + ('00:00:17,500' if matroska else '00:01:10,000') + '\nPrototype subtitle\n')
+            subtitles.write_text('1\n00:00:00,500 --> ' + ('00:00:17,500' if matroska else '00:01:10,000') + '\n' + ('ترجمة عربية للتجربة' if language_defaults else 'Prototype subtitle') + '\n')
             command += ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
                         '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000', '-i', str(subtitles),
                         '-t', '18' if matroska else '72', '-map', '0:v:0', '-map', '1:a:0', '-map', '2:a:0', '-map', '3:s:0',
-                        '-c:a', 'libopus' if opus else 'aac', '-c:s', 'ass' if matroska else 'mov_text', '-metadata:s:a:0', 'language=jpn',
-                        '-metadata:s:a:1', 'language=eng', '-metadata:s:s:0', 'language=eng']
+                        '-c:a', 'libopus' if opus else 'aac', '-c:s', 'ass' if matroska else 'mov_text', '-metadata:s:a:0', 'language=eng' if language_defaults else 'language=jpn',
+                        '-metadata:s:a:1', 'language=jpn' if language_defaults else 'language=eng', '-metadata:s:s:0', 'language=ara' if language_defaults else 'language=eng']
         elif intro_ui:
             command += ['-t', '72']  # Silent clip isolates the UI test from simulator audio hardware.
         else:
@@ -77,7 +78,7 @@ def main(intro_ui=False, tracks_ui=False, matroska=False, opus=False):
                 if self.path != '/pairing':
                     self.send_error(404)
                     return
-                body = json.dumps({'link': link}).encode()
+                body = json.dumps({'link': link, 'expectedAudioIndex': '1' if language_defaults else '0'}).encode()
                 self.send_response(200)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
@@ -128,5 +129,6 @@ if __name__ == '__main__':
     parser.add_argument("--tracks-ui", action="store_true")
     parser.add_argument("--matroska", action="store_true")
     parser.add_argument("--opus", action="store_true")
+    parser.add_argument("--language-defaults", action="store_true")
     options = parser.parse_args()
-    main(options.intro_ui, options.tracks_ui, options.matroska, options.opus)
+    main(options.intro_ui, options.tracks_ui, options.matroska, options.opus, options.language_defaults)

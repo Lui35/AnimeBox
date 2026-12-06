@@ -107,6 +107,8 @@ struct Episode: Codable, Identifiable, Hashable, Sendable {
             || value.contains("filler") || value.contains("فلر")
     }
 
+    var displayTitle: String { episodeNumber.map { "Episode \($0)" } ?? name }
+
     var episodeTypeLabel: String { filer == nil ? "Episode" : (isFiller ? "Filler" : "Canon") }
 
     /// AniList stores aggregate progress rather than individual episode IDs.

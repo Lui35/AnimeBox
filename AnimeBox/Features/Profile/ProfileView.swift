@@ -6,6 +6,9 @@ struct ProfileView: View {
     @AppStorage("playback.blurUnwatchedThumbnails") private var blurUnwatchedThumbnails = false
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
     @State private var showingSources = false
+    @AppStorage("playback.audioLanguage") private var audioLanguage = "ja"
+    @AppStorage("playback.subtitleLanguage") private var subtitleLanguage = "ar"
+    @AppStorage("playback.subtitleAddonEnabled") private var subtitleAddonEnabled = true
     @State private var showingAniList = false
     @State private var showingGemini = false
     @State private var showingHomePC = false
@@ -32,6 +35,15 @@ struct ProfileView: View {
                         Text("Your private links and access tokens stay in this app’s Keychain.")
                     }
                     Section("Playback") {
+                        Picker("Preferred audio", selection: $audioLanguage) {
+                            Text("Japanese").tag("ja"); Text("English").tag("en"); Text("Arabic").tag("ar"); Text("Source default").tag("auto")
+                        }
+                        Picker("Preferred subtitles", selection: $subtitleLanguage) {
+                            Text("Arabic").tag("ar"); Text("English").tag("en"); Text("Japanese").tag("ja"); Text("Off").tag("off")
+                        }
+                        NavigationLink { SubtitleAddonSettingsView() } label: {
+                            rowLabel("Online subtitles", subtitle: subtitleAddonEnabled ? "OpenSubtitles or your subtitle addon" : "Automatic lookup is off", icon: "captions.bubble.fill")
+                        }
                         settingsRow("PC enhancement", subtitle: pc.pairing == nil ? "Pair a PC for Anime4K A+A HQ" : pc.name + " · " + HomePCQuality.title(for: pc.resolution), icon: "desktopcomputer", status: pc.pairing == nil ? "Set up" : "Paired") { showingHomePC = true }
                         Toggle(isOn: $skipFillerEpisodes) {
                             rowLabel("Skip filler on tap", subtitle: "Hold Play Next to include fillers", icon: "forward.end.fill")
@@ -232,5 +244,42 @@ private struct OpenSourceLicensesView: View {
             Text((Bundle.main.url(forResource: "ThirdPartyLicenses", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) }) ?? "See the AnimeBox repository for source and licenses.")
                 .font(.footnote).textSelection(.enabled).frame(maxWidth: 760, alignment: .leading).padding()
         }.navigationTitle("Open-source licenses").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct SubtitleAddonSettingsView: View {
+    @AppStorage("playback.subtitleAddonEnabled") private var enabled = true
+    @State private var manifest = SubtitleAddonCredentials.load() ?? SubtitleAddons.defaultManifest.absoluteString
+    @State private var saving = false
+    @State private var status: String?
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Find preferred subtitles online", isOn: $enabled)
+            } footer: {
+                Text("When your preferred language is missing from the video, AnimeBox looks for episode-matched subtitles. Existing tracks and manual selection remain available.")
+            }
+            Section {
+                SecureField("Subtitle addon manifest URL", text: $manifest).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                Button {
+                    saving = true; status = nil
+                    Task {
+                        defer { saving = false }
+                        do {
+                            let url = try SubtitleAddons.manifestURL(manifest)
+                            try await SubtitleAddons(session: URLSession(configuration: .ephemeral)).validate(url)
+                            try SubtitleAddonCredentials.save(manifest)
+                            status = "Subtitle addon saved."
+                        } catch { status = "Could not verify this subtitle addon. Check the manifest URL and try again." }
+                    }
+                } label: { if saving { ProgressView() } else { Text("Verify and save") } }.disabled(saving)
+                Button("Use official OpenSubtitles") {
+                    SubtitleAddonCredentials.reset(); manifest = SubtitleAddons.defaultManifest.absoluteString; status = "Using official OpenSubtitles."
+                }
+                if let status { Text(status).font(.footnote).foregroundStyle(CloudTheme.muted) }
+            } header: { Text("Provider") } footer: {
+                Text("The official OpenSubtitles v3 addon works without adding an API key here. Other compatible subtitle addon manifests can be pasted above and are stored in Keychain. Only episode identity and file matching hints are sent; video links and playback credentials are not shared. Subtitle availability and timing vary by release.")
+            }
+        }.navigationTitle("Online subtitles").navigationBarTitleDisplayMode(.inline).tint(CloudTheme.amber)
     }
 }
