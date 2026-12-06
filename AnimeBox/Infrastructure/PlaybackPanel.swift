@@ -119,11 +119,17 @@ struct PlaybackPanel: View {
 
     @ViewBuilder private var subtitleContent: some View {
         choice("Off", detail: "Disable captions", selected: tracks.selectedSubtitle == "off") { tracks.off() }
-        DisclosureGroup(isExpanded: $showSubtitleAdjustments) {
-            subtitleAdjustments.padding(.top, 12)
-        } label: {
-            Label("Sync & appearance", systemImage: "slider.horizontal.3").font(.headline).frame(minHeight: 44)
-        }.tint(CloudTheme.amber)
+        Text("Active · " + tracks.selectedSubtitleName).font(.caption).foregroundStyle(CloudTheme.muted)
+        Button { showSubtitleAdjustments.toggle() } label: {
+            HStack {
+                Label("Sync & appearance", systemImage: "slider.horizontal.3")
+                Spacer()
+                Image(systemName: showSubtitleAdjustments ? "chevron.up" : "chevron.down")
+            }.font(.headline).frame(minHeight: 44).contentShape(Rectangle())
+        }.accessibilityLabel("Sync & appearance").accessibilityValue(showSubtitleAdjustments ? "Expanded" : "Collapsed")
+        if showSubtitleAdjustments {
+            VStack(alignment: .leading, spacing: 20) { subtitleAdjustments }.frame(maxWidth: .infinity, alignment: .leading)
+        }
         if !tracks.embedded.isEmpty {
             heading("In this video", detail: "Embedded tracks use this release’s timeline.")
             ForEach(Array(tracks.embedded.enumerated()), id: \.offset) { _, value in
