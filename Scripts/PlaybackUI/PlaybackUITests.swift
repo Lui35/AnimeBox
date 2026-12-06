@@ -57,7 +57,9 @@ final class PlaybackUITests: XCTestCase {
         let refresh = app.buttons["Find online subtitles"]
         XCTAssertTrue(refresh.exists)
         let english = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "English sample")).firstMatch
-        XCTAssertTrue(english.waitForExistence(timeout: 20), app.debugDescription)
+        let results = app.scrollViews["playback-inspector-results"]
+        scrollTo(english, in: results)
+        XCTAssertTrue(english.isHittable, app.debugDescription)
     }
 
     @MainActor func testSubtitleResultsTimingAndVideoPanel() {
@@ -76,49 +78,63 @@ final class PlaybackUITests: XCTestCase {
         XCTAssertLessThan(episodeVideo.frame.maxY, captions.frame.minY)
         XCTAssertTrue(app.buttons["Enter full screen"].exists)
         capture(app, "Episode screen with video above controls")
+        let initialVideoFrame = episodeVideo.frame
+        let initialTimelineFrame = app.sliders["Playback position"].frame
+        let initialCaptionsFrame = captions.frame
         captions.tap()
-        let preview = app.otherElements["subtitle-comparison-video"]
-        XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertGreaterThan(preview.frame.height, 80)
+        let videoFrame = initialVideoFrame
+        let timeline = app.sliders["Playback position"]
+        let timelineFrame = initialTimelineFrame
+        let captionsFrame = initialCaptionsFrame
+        let panel = app.scrollViews["playback-inspector-results"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(episodeVideo.frame, videoFrame)
+        XCTAssertEqual(timeline.frame, timelineFrame)
+        XCTAssertEqual(captions.frame, captionsFrame)
         let alternate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Release B · Arabic")).firstMatch
-        for _ in 0..<4 { if alternate.exists && alternate.isHittable { break }; app.scrollViews["playback-inspector-results"].swipeUp() }
+        scrollTo(alternate, in: panel)
         XCTAssertTrue(alternate.waitForExistence(timeout: 5), app.debugDescription)
         alternate.tap()
-        XCTAssertTrue(preview.exists)
+        XCTAssertEqual(episodeVideo.frame, videoFrame)
         XCTAssertTrue(app.buttons["Close playback panel"].exists)
         let original = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Release A · Arabic")).firstMatch
-        if !original.isHittable { app.scrollViews["playback-inspector-results"].swipeDown() }
+        scrollTo(original, in: panel, upward: false)
         XCTAssertTrue(original.isHittable); original.tap()
-        XCTAssertTrue(preview.exists)
-        if !alternate.isHittable { app.scrollViews["playback-inspector-results"].swipeUp() }
+        XCTAssertEqual(episodeVideo.frame, videoFrame)
+        scrollTo(alternate, in: panel)
         alternate.tap()
         app.buttons["Replay last ten seconds"].tap()
         capture(app, "Visible video while comparing subtitle files")
         let adjustments = app.buttons["Subtitle sync and appearance"]
         XCTAssertTrue(adjustments.exists); adjustments.tap()
         let later = app.buttons["Later"]
-        for _ in 0..<4 { if later.exists && later.isHittable { break }; app.scrollViews["playback-inspector-results"].swipeUp() }
-        XCTAssertTrue(later.exists, app.debugDescription); later.tap()
+        scrollTo(later, in: panel)
+        XCTAssertTrue(later.isHittable, app.debugDescription); later.tap()
         XCTAssertTrue(app.staticTexts["subtitle-delay"].label.contains("0.25"), app.debugDescription)
         capture(app, "Subtitle release and timing controls")
-        app.buttons["Sync to dialogue"].tap()
-        XCTAssertTrue(app.textFields["Search subtitle text"].waitForExistence(timeout: 5)); XCTAssertTrue(preview.exists)
+        let sync = app.buttons["Sync to dialogue"]
+        scrollTo(sync, in: panel)
+        XCTAssertTrue(sync.isHittable)
+        sync.tap()
+        XCTAssertTrue(app.textFields["Search subtitle text"].waitForExistence(timeout: 5))
+        XCTAssertEqual(episodeVideo.frame, videoFrame)
         let line = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "هذه ترجمة الإصدار الآخر")).firstMatch
         XCTAssertTrue(line.exists); line.tap()
         let position = app.sliders["Subtitle vertical position"]
-        for _ in 0..<5 { if position.isHittable { break }; app.scrollViews["playback-inspector-results"].swipeUp() }
+        scrollTo(position, in: panel)
         XCTAssertTrue(position.isHittable, app.debugDescription)
         position.adjust(toNormalizedSliderPosition: 0.3)
         let size = app.sliders["Subtitle text size"]
-        if !size.isHittable { app.scrollViews["playback-inspector-results"].swipeDown() }
+        scrollTo(size, in: panel, upward: false)
         XCTAssertTrue(size.isHittable); size.adjust(toNormalizedSliderPosition: 0.6)
-        XCTAssertTrue(preview.exists)
+        XCTAssertEqual(episodeVideo.frame, videoFrame)
         capture(app, "Live subtitle size and placement")
         app.buttons["Close playback panel"].tap()
         app.buttons["Open video panel"].tap()
         XCTAssertTrue(app.buttons["1.25×"].waitForExistence(timeout: 5)); app.buttons["1.25×"].tap()
         let fill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fill")).firstMatch
-        XCTAssertTrue(fill.exists); fill.tap()
+        scrollTo(fill, in: panel)
+        XCTAssertTrue(fill.isHittable); fill.tap()
         capture(app, "Video speed aspect and enhancement")
         app.buttons["Close playback panel"].tap()
         // Pause before rotation so automatic control fading cannot race accessibility queries.
@@ -129,9 +145,24 @@ final class PlaybackUITests: XCTestCase {
         waitForExpectations(timeout: 20)
         if !app.buttons["Exit full screen"].exists { app.tap() }
         XCTAssertTrue(app.buttons["Exit full screen"].waitForExistence(timeout: 5), app.debugDescription)
-        if !app.buttons["Open subtitles panel"].isHittable { app.tap() }
-        XCTAssertTrue(app.buttons["Open subtitles panel"].exists)
-        capture(app, "AnimeBox landscape player")
+        let fullscreenVideo = app.otherElements["fullscreen-video"]
+        let fullscreenFrame = fullscreenVideo.frame
+        XCTAssertGreaterThan(fullscreenFrame.width, 0)
+        let videoTap = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.27))
+        videoTap.tap()
+        XCTAssertTrue(app.buttons["Exit full screen"].waitForNonExistence(timeout: 5))
+        videoTap.tap()
+        XCTAssertTrue(app.buttons["Exit full screen"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Open subtitles panel"].exists)
+        let baseTimeline = timeline.frame
+        capture(app, "Fullscreen playback controls")
+        let swipeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.76))
+        let swipeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.41))
+        swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
+        XCTAssertTrue(app.buttons["Open subtitles panel"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(fullscreenVideo.frame, fullscreenFrame)
+        XCTAssertEqual(timeline.frame, baseTimeline)
+        capture(app, "Extra fullscreen controls after swiping up")
         app.buttons["Subtitle adjustments"].tap()
         let quickDelay = app.staticTexts["subtitle-delay"]
         XCTAssertTrue(quickDelay.waitForExistence(timeout: 5))
@@ -146,15 +177,15 @@ final class PlaybackUITests: XCTestCase {
         capture(app, "Fullscreen subtitle adjustments")
         app.buttons["Close subtitle adjustments"].tap()
         app.buttons["Open subtitles panel"].tap()
-        XCTAssertTrue(app.buttons["Close playback panel"].waitForExistence(timeout: 5))
-        XCTAssertTrue(preview.exists)
-        XCTAssertLessThan(preview.frame.maxX, app.frame.width * 0.7)
         let panelClose = app.buttons["Close playback panel"]
-        XCTAssertGreaterThan(panelClose.frame.minX, preview.frame.maxX)
-        XCTAssertLessThanOrEqual(panelClose.frame.maxX, app.frame.width)
-        capture(app, "Landscape subtitle results beside video")
-        panelClose.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(panelClose.waitForExistence(timeout: 5))
+        XCTAssertEqual(fullscreenVideo.frame, fullscreenFrame)
+        XCTAssertEqual(timeline.frame, baseTimeline)
+        capture(app, "Fullscreen subtitles over the original video")
+        panelClose.tap()
         XCTAssertTrue(panelClose.waitForNonExistence(timeout: 5), app.debugDescription)
+        app.buttons["Hide extra playback controls"].tap()
+        XCTAssertTrue(app.buttons["Open subtitles panel"].waitForNonExistence(timeout: 5))
         let exit = app.buttons["Exit full screen"]
         if !exit.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap() }
         XCTAssertTrue(exit.waitForExistence(timeout: 5), app.debugDescription)
@@ -162,6 +193,18 @@ final class PlaybackUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.buttons["Close player"].tap()
     }
+    private func scrollTo(_ element: XCUIElement, in scroll: XCUIElement, upward: Bool = true) {
+        for _ in 0..<10 {
+            if element.isHittable { return }
+            let direction = element.exists ? element.frame.midY > scroll.frame.midY : upward
+            let top = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.22))
+            let bottom = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.81))
+            let start = direction ? bottom : top
+            let end = direction ? top : bottom
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+    }
+
     private func capture(_ app: XCUIApplication, _ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
@@ -181,7 +224,11 @@ final class PlaybackUITests: XCTestCase {
         let english = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "English")).firstMatch
         XCTAssertTrue(english.waitForExistence(timeout: 5), app.debugDescription)
         english.tap()
-        app.buttons["Close playback panel"].tap()
+        audio.tap()
+        XCTAssertTrue(app.buttons["Close playback panel"].waitForNonExistence(timeout: 5))
+        let pause = app.buttons["Pause"]
+        if pause.exists { pause.tap() }
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 5))
         app.buttons["Enter full screen"].tap()
         XCTAssertTrue(app.buttons["Exit full screen"].waitForExistence(timeout: 10), app.debugDescription)
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -206,17 +253,21 @@ final class PlaybackUITests: XCTestCase {
         let settings = app.buttons["Playback settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 20)
-        settings.tap()
-        app.buttons["Play on Home PC"].tap()
+        let video = app.buttons["Open video panel"]
+        video.tap()
+        let enhance = app.buttons["Enhance on Home PC"]
+        scrollTo(enhance, in: app.scrollViews["playback-inspector-results"])
+        XCTAssertTrue(enhance.isHittable)
+        enhance.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "· Home PC")).firstMatch.waitForExistence(timeout: 40))
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 40)
-        settings.tap()
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let audio = app.buttons["PC audio"]
         XCTAssertTrue(audio.waitForExistence(timeout: 20), app.debugDescription); audio.tap()
         let english = app.buttons["eng"]
         XCTAssertTrue(english.waitForExistence(timeout: 5), app.debugDescription); english.tap()
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 40)
-        settings.tap(); app.buttons["PC subtitles"].tap()
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); app.buttons["PC subtitles"].tap()
         let subtitle = app.buttons["eng"].firstMatch
         XCTAssertTrue(subtitle.waitForExistence(timeout: 5), app.debugDescription); subtitle.tap()
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "PC enhanced prototype"; shot.lifetime = .keepAlways; add(shot)

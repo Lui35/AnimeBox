@@ -365,6 +365,8 @@ final class AnimeBoxTests: XCTestCase {
             PlayerFullscreenGesture.action(for: CGSize(width: 5, height: 90), isFullscreen: true),
             .exit
         )
+        XCTAssertEqual(PlayerFullscreenGesture.action(for: CGSize(width: 5, height: -90), isFullscreen: true), .showOptions)
+        XCTAssertNil(PlayerFullscreenGesture.action(for: CGSize(width: 0, height: -40), isFullscreen: true))
         XCTAssertNil(PlayerFullscreenGesture.action(for: CGSize(width: 0, height: 40), isFullscreen: false))
         XCTAssertNil(PlayerFullscreenGesture.action(for: CGSize(width: 90, height: -70), isFullscreen: false))
         XCTAssertNil(PlayerFullscreenGesture.action(for: CGSize(width: 0, height: 90), isFullscreen: false))

@@ -8,6 +8,8 @@ struct PlaybackControls<NextEpisode: View>: View {
     let isFullscreen: Bool
     let toggleFullscreen: () -> Void
     var onSwipeDown: (() -> Void)?
+    var onSwipeUp: (() -> Void)?
+    var selectedPanel: PlaybackPanelTab?
     var onOpenPanel: ((PlaybackPanelTab) -> Void)? = nil
     var inline = false
     var showsTransport = true
@@ -24,7 +26,7 @@ struct PlaybackControls<NextEpisode: View>: View {
                 VStack(spacing: 12) {
                     timeline
                     transport
-                    if let onOpenPanel { PlaybackPanelLauncher(onSelect: onOpenPanel, onInteraction: onInteraction, playbackReady: isReady, sourcesReady: hasSources) }
+                    if let onOpenPanel { PlaybackPanelLauncher(onSelect: onOpenPanel, selection: selectedPanel, playbackReady: isReady, sourcesReady: hasSources) }
                     nextEpisode()
                 }.padding(.horizontal, 12)
             } else {
@@ -41,7 +43,6 @@ struct PlaybackControls<NextEpisode: View>: View {
                         nextEpisode()
                         if areVisible {
                             timeline
-                            if let onOpenPanel { PlaybackPanelLauncher(onSelect: onOpenPanel, onInteraction: onInteraction, playbackReady: isReady, sourcesReady: hasSources) }
                         }
                     }
                     .padding(.horizontal, 12)
@@ -75,7 +76,7 @@ struct PlaybackControls<NextEpisode: View>: View {
                 PlaybackFullscreenSwipe(isFullscreen: isFullscreen, onTap: {
                     togglePlayback()
                     onInteraction(false)
-            }, onSwipeDown: onSwipeDown, toggleFullscreen: toggleFullscreen)
+            }, onSwipeDown: onSwipeDown, onSwipeUp: onSwipeUp, toggleFullscreen: toggleFullscreen)
                 .accessibilityHidden(true)
             }
             transportButton("Go forward 15 seconds", icon: "goforward.15", size: 56) { skip(by: 15) }
