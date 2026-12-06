@@ -78,6 +78,16 @@ final class AddonPreviewTests: XCTestCase {
         XCTAssertTrue(SubtitleAddons.matchesEpisode("Show - 50", absolute: 50, season: 2, episode: 2))
         XCTAssertTrue(SubtitleAddons.matchesEpisode("Show S02E02", absolute: 50, season: 2, episode: 2))
     }
+    @MainActor func testLookupFailureFinishesProviderStatus() {
+        let tracks = PlaybackTracks()
+        let providers = [SubtitleProvider(id: "a", name: "Provider", manifest: URL(string: "https://a.example/manifest.json")!)]
+        tracks.beginSubtitleSearch(providers)
+        XCTAssertTrue(tracks.isFindingSubtitles)
+        tracks.failSubtitleSearch()
+        XCTAssertFalse(tracks.isFindingSubtitles)
+        XCTAssertEqual(tracks.providerStatuses.first?.label, "Unavailable")
+        XCTAssertNotNil(tracks.subtitleStatus)
+    }
     func testPlacementUsesPictureBoundsAndClampsTextInsideThem() {
         let portrait = SubtitlePlacement.videoRect(container: CGSize(width: 400, height: 700), video: CGSize(width: 1920, height: 1080), fills: false)
         XCTAssertEqual(portrait.width, 400); XCTAssertEqual(portrait.height, 225)

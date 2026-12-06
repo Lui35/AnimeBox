@@ -44,6 +44,7 @@ private struct SubtitleComparisonVideo: View {
     @State private var playing = false
     @State private var seconds = 0.0
     @State private var observer: Any?
+    @State private var lastPreviewedSubtitle: String?
     @AppStorage("playback.subtitleReplayOnChange") private var replayOnChange = false
     var body: some View {
         VStack(spacing: 0) {
@@ -73,6 +74,7 @@ private struct SubtitleComparisonVideo: View {
         .foregroundStyle(.white).buttonStyle(.plain)
         .onAppear {
             playing = player.rate != 0
+            lastPreviewedSubtitle = tracks.selectedSubtitle
             seconds = player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { time in
                 seconds = time.seconds.isFinite ? time.seconds : 0; playing = player.rate != 0
@@ -80,8 +82,17 @@ private struct SubtitleComparisonVideo: View {
         }
         .onDisappear { if let observer { player.removeTimeObserver(observer) }; observer = nil }
         .onChange(of: tracks.selectedSubtitle) { _, value in
-            if replayOnChange, value != "off" { seek(by: -5, play: true) }
+            if value == "off" { lastPreviewedSubtitle = nil }
+            replayReadySelection()
         }
+        .onChange(of: tracks.isLoadingSubtitle) { _, _ in replayReadySelection() }
+    }
+    private func replayReadySelection() {
+        guard replayOnChange, !tracks.isLoadingSubtitle, tracks.selectedSubtitle != "off",
+              !tracks.subtitleCues.isEmpty || tracks.selectedSubtitle.hasPrefix("embedded:"),
+              lastPreviewedSubtitle != tracks.selectedSubtitle else { return }
+        lastPreviewedSubtitle = tracks.selectedSubtitle
+        seek(by: -5, play: true)
     }
     private func control(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).frame(width: 44, height: 44) }.accessibilityLabel(title)

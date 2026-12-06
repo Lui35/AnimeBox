@@ -677,6 +677,7 @@ struct PlayerSheet: View {
     @State private var isPlayerVisible = true
     @State private var isFullscreen = false
     @State private var inspectorTab: PlaybackPanelTab?
+    @State private var subtitleLookupID = UUID()
     @AppStorage("playback.prefersFullscreen") private var prefersFullscreen = false
     @State private var restoredFullscreen = false
     @State private var nextPreloadTask: Task<Void, Never>?
@@ -1279,6 +1280,8 @@ struct PlayerSheet: View {
         guard player != nil, PlaybackPreferences.subtitleAddonEnabled, (force || PlaybackPreferences.subtitleLanguage() != "off"),
               force || tracks.needsSubtitleLookup else { return }
         subtitleSearchTask?.cancel()
+        subtitleLookupID = UUID()
+        let lookupID = subtitleLookupID
         let requestID = retryToken
         let source = selectedSource
         let providers = AddonConfiguration.enabledSubtitleProviders
@@ -1288,22 +1291,21 @@ struct PlayerSheet: View {
                 if !force, let session = homePCSession,
                    let match = pcSubtitleTracks.first(where: { TrackLanguage.matches($0.language, name: $0.name, preferred: PlaybackPreferences.subtitleLanguage()) }),
                    let subtitle = try? await session.subtitle(index: match.index, episodeID: episode.id, name: match.name, language: match.language, releaseKey: currentPlaybackReleaseKey) {
-                    guard requestIsCurrent(requestID) else { return }
+                    guard requestIsCurrent(requestID), subtitleLookupID == lookupID else { return }
                     tracks.addPreferredCachedSubtitle(subtitle)
                     return
                 }
                 let values = try await model.api.subtitleSearch(epID: episode.id, source: source, language: force ? "all" : PlaybackPreferences.subtitleLanguage(), providers: providers) { result in
                     Task { @MainActor in
-                        guard requestIsCurrent(requestID) else { return }
+                        guard requestIsCurrent(requestID), subtitleLookupID == lookupID else { return }
                         tracks.receiveProvider(result)
                     }
                 }
-                guard requestIsCurrent(requestID) else { return }
+                guard requestIsCurrent(requestID), subtitleLookupID == lookupID else { return }
                 tracks.addOnlineSubtitles(values, includesAllLanguages: force)
             } catch {
-                guard requestIsCurrent(requestID) else { return }
-                tracks.isFindingSubtitles = false
-                tracks.subtitleStatus = "Online subtitles are unavailable. Try again or choose an existing track."
+                guard requestIsCurrent(requestID), subtitleLookupID == lookupID else { return }
+                tracks.failSubtitleSearch()
             }
         }
     }

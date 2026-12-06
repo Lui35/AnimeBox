@@ -83,7 +83,7 @@ final class PlaybackUITests: XCTestCase {
         app.buttons["Close player"].tap()
     }
     private func capture(_ app: XCUIApplication, _ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
     @MainActor
     func testPhoneAudioSubtitlesAnime4KAndFullscreen() {
@@ -112,7 +112,7 @@ final class PlaybackUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         expectation(for: NSPredicate { _, _ in app.frame.width > app.frame.height }, evaluatedWith: app)
         waitForExpectations(timeout: 10)
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Anime4K fullscreen prototype"; shot.lifetime = .keepAlways; add(shot)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Anime4K fullscreen prototype"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["Exit full screen"].tap()
         app.buttons["Close player"].tap()
         XCTAssertTrue(open.waitForExistence(timeout: 5))
@@ -139,7 +139,7 @@ final class PlaybackUITests: XCTestCase {
         settings.tap(); app.buttons["PC subtitles"].tap()
         let subtitle = app.buttons["eng"].firstMatch
         XCTAssertTrue(subtitle.waitForExistence(timeout: 5), app.debugDescription); subtitle.tap()
-        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "PC enhanced prototype"; shot.lifetime = .keepAlways; add(shot)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "PC enhanced prototype"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["Close player"].tap()
     }
 }

@@ -199,7 +199,13 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         external.removeAll { track in track.providerID == result.id && !result.tracks.contains(where: { $0.url == track.url }) }
         addOnlineSubtitles(result.tracks, isComplete: false)
     }
+    func failSubtitleSearch() {
+        for index in providerStatuses.indices where providerStatuses[index].count == nil { providerStatuses[index].failed = true }
+        isFindingSubtitles = false
+        subtitleStatus = "Online subtitles are unavailable. Try again or choose an existing track."
+    }
     func addPreferredCachedSubtitle(_ value: CachedSubtitle) {
+        providerStatuses = []
         cached.removeAll { $0.id == value.id }; cached.append(value)
         isFindingSubtitles = false
         if !userChoseSubtitle { applyPreferredSubtitles() }
