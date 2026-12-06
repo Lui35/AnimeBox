@@ -1,4 +1,3 @@
-import AVFoundation
 import Combine
 import CryptoKit
 import SwiftUI
@@ -66,9 +65,9 @@ enum SubtitleCache {
 }
 
 @MainActor
-final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutputPushDelegate {
-    @Published var audio: [AVMediaSelectionOption] = []
-    @Published var embedded: [AVMediaSelectionOption] = []
+final class PlaybackTracks: ObservableObject {
+    @Published var audio: [PlaybackMediaTrack] = []
+    @Published var embedded: [PlaybackMediaTrack] = []
     @Published var external: [StreamSubtitle] = []
     @Published var cached: [CachedSubtitle] = []
     @Published var selectedAudio: String?
@@ -86,16 +85,10 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
     @Published private(set) var subtitleCues: [SubtitleCue] = []
     @Published private(set) var presentationSize = CGSize.zero
     private let subtitleSession: URLSession
-    init(subtitleSession: URLSession = URLSession(configuration: .ephemeral)) { self.subtitleSession = subtitleSession; super.init() }
-    private var player: AVPlayer?
-    private var output: AVPlayerItemLegibleOutput?
-    private var observer: Any?
-    private var readinessObserver: NSKeyValueObservation?
-    private var sizeObserver: NSKeyValueObservation?
-    private var requestedAudio: AVMediaSelectionOption?
-    private var requestedSubtitle: AVMediaSelectionOption?
-    private var audioGroup: AVMediaSelectionGroup?
-    private var subtitleGroup: AVMediaSelectionGroup?
+    init(subtitleSession: URLSession = URLSession(configuration: .ephemeral)) { self.subtitleSession = subtitleSession }
+    private weak var player: PlaybackSession?
+    private var requestedAudio: PlaybackMediaTrack?
+    private var requestedSubtitle: PlaybackMediaTrack?
     private var cues: [SubtitleCue] = []
     private var episodeID = ""
     private var releaseKey: String?
@@ -106,64 +99,36 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
     private var selectionTask: Task<Void, Never>?
     private var revision = UUID()
 
-    func attach(player: AVPlayer, episodeID: String, subtitles: [StreamSubtitle], releaseKey: String? = nil) async {
+    func attach(player: PlaybackSession, episodeID: String, subtitles: [StreamSubtitle], releaseKey: String? = nil) {
         detach()
-        self.player = player; self.episodeID = episodeID; self.releaseKey = releaseKey
+        self.player = player
+        self.episodeID = episodeID
+        self.releaseKey = releaseKey
         savedSelection = SubtitleTimingStore.selected(episode: episodeID, release: releaseKey)
         external = subtitles
         cached = SubtitleCache.load(episodeID).filter { $0.releaseKey == releaseKey }
         preferredSubtitle = PlaybackPreferences.subtitleLanguage()
-        guard let item = player.currentItem else { return }
-        player.appliesMediaSelectionCriteriaAutomatically = true
-        if let language = TrackLanguage.normalized(PlaybackPreferences.audioLanguage()) {
-            player.setMediaSelectionCriteria(AVPlayerMediaSelectionCriteria(preferredLanguages: [language], preferredMediaCharacteristics: nil), forMediaCharacteristic: .audible)
-        }
-        let currentRevision = revision
-        sizeObserver = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-            let size = item.presentationSize
-            Task { @MainActor in
-                guard let self, self.revision == currentRevision else { return }
-                self.presentationSize = size
-            }
-        }
-        async let audible = try? item.asset.loadMediaSelectionGroup(for: .audible)
-        async let legible = try? item.asset.loadMediaSelectionGroup(for: .legible)
-        let (a, s) = await (audible, legible)
-        guard self.player === player, revision == currentRevision else { return }
-        audioGroup = a; subtitleGroup = s; audio = a?.options ?? []; embedded = s?.options ?? []
-        selectedAudio = a?.defaultOption?.displayName
+        presentationSize = player.presentationSize
+        audio = player.audio
+        embedded = player.subtitles
         let preferredAudio = PlaybackPreferences.audioLanguage()
-        if let option = audio.first(where: { Self.matches($0, language: preferredAudio) && !$0.hasMediaCharacteristic(.describesVideoForAccessibility) })
-            ?? audio.first(where: { Self.matches($0, language: preferredAudio) }) { selectAudio(option, userInitiated: false) }
-        else if TrackLanguage.normalized(preferredAudio) != nil, !audio.isEmpty {
-            audioNotice = "\(TrackLanguage.name(preferredAudio)) audio is not playable in this release. Choose another source or use Home PC."
+        let preferred = audio.first(where: { Self.matches($0, language: preferredAudio) })
+        if let option = preferred ?? audio.first(where: { $0.id == player.selectedAudioID }) ?? audio.first {
+            selectAudio(option, userInitiated: false)
         }
-        let output = AVPlayerItemLegibleOutput()
-        output.suppressesPlayerRendering = true
-        output.setDelegate(self, queue: .main)
-        item.add(output); self.output = output
-        requestedSubtitle = nil
-        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] time in
-            Task { @MainActor in
-                guard let self, self.player === player, !self.cues.isEmpty else { return }
-                self.refreshText(at: time.seconds)
-            }
+        if preferred == nil, TrackLanguage.normalized(preferredAudio) != nil, !audio.isEmpty {
+            audioNotice = "This release has no \(TrackLanguage.name(preferredAudio)) audio track."
         }
         applyPreferredSubtitles()
-        readinessObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-            guard observed.status == .readyToPlay else { return }
-            Task { @MainActor in
-                guard let self, self.player === player, self.revision == currentRevision else { return }
-                // Apply the latest choices once initialization finishes; locale defaults must not replace them.
-                player.appliesMediaSelectionCriteriaAutomatically = false
-                if let group = self.audioGroup, let requested = self.requestedAudio { item.select(requested, in: group) }
-                if let group = self.subtitleGroup { item.select(self.requestedSubtitle, in: group) }
-            }
-        }
     }
 
-    static func matches(_ option: AVMediaSelectionOption, language: String) -> Bool {
-        TrackLanguage.matches(option.extendedLanguageTag ?? option.locale?.identifier, name: option.displayName, preferred: language)
+    func update(at position: Double, size: CGSize) {
+        if size != presentationSize { presentationSize = size }
+        refreshText(at: position)
+    }
+
+    static func matches(_ option: PlaybackMediaTrack, language: String) -> Bool {
+        TrackLanguage.matches(option.language, name: option.displayName, preferred: language)
     }
     var needsSubtitleLookup: Bool {
         PlaybackPreferences.subtitleAddonEnabled && TrackLanguage.normalized(preferredSubtitle) != nil && !userChoseSubtitle
@@ -228,31 +193,26 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
             else if let online { selectExternal(online, userInitiated: false) }
         }
     }
-    var selectedAudioIndex: Int {
-        if let requestedAudio { return audio.firstIndex(of: requestedAudio) ?? 0 }
-        guard let group = audioGroup, let item = player?.currentItem, item.status == .readyToPlay,
-              let option = item.currentMediaSelection.selectedMediaOption(in: group) else { return 0 }
-        return audio.firstIndex(of: option) ?? 0
-    }
     var selectedAudioLanguage: String? {
-        guard let group = audioGroup, let item = player?.currentItem,
-              let option = requestedAudio ?? (item.status == .readyToPlay ? item.currentMediaSelection.selectedMediaOption(in: group) : nil) else { return nil }
-        return TrackLanguage.normalized(option.extendedLanguageTag ?? option.locale?.identifier) ?? ["ja", "en", "ar"].first { Self.matches(option, language: $0) }
+        guard let option = requestedAudio else { return nil }
+        return TrackLanguage.normalized(option.language) ?? ["ja", "en", "ar"].first { Self.matches(option, language: $0) }
     }
-    func selectAudio(_ option: AVMediaSelectionOption, userInitiated: Bool = true) {
+    func selectAudio(_ option: PlaybackMediaTrack, userInitiated: Bool = true) {
         userChoseAudio = userChoseAudio || userInitiated
-        guard let group = audioGroup else { return }
         requestedAudio = option
         if userInitiated { audioNotice = nil }
-        if let item = player?.currentItem, item.status == .readyToPlay { item.select(option, in: group) }; selectedAudio = option.displayName
+        player?.selectAudio(option.id)
+        selectedAudio = option.displayName
     }
-    func selectEmbedded(_ option: AVMediaSelectionOption, userInitiated: Bool = true) {
+    func selectEmbedded(_ option: PlaybackMediaTrack, userInitiated: Bool = true) {
         selectionTask?.cancel(); cues = []; subtitleCues = []; text = ""; error = nil
-        timing = .init(); syncAnchor = nil; isLoadingSubtitle = false
+        syncAnchor = nil; isLoadingSubtitle = false
         userChoseSubtitle = userChoseSubtitle || userInitiated
-        guard let group = subtitleGroup else { return }
         requestedSubtitle = option
-        if let item = player?.currentItem, item.status == .readyToPlay { item.select(option, in: group) }; selectedSubtitle = "embedded:" + option.displayName
+        selectedSubtitle = "embedded:" + option.displayName
+        restoreTiming()
+        player?.setSubtitleDelay(timing.offset)
+        player?.selectSubtitle(option.id)
         if userInitiated { rememberSelection(selectedSubtitle) }
     }
     func selectCached(_ value: CachedSubtitle, userInitiated: Bool = true) {
@@ -287,9 +247,10 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         userChoseSubtitle = userChoseSubtitle || userInitiated
         if userInitiated { rememberSelection("off") }
         requestedSubtitle = nil
-        if let group = subtitleGroup, let item = player?.currentItem, item.status == .readyToPlay { item.select(nil, in: group) }
+        player?.selectSubtitle(nil)
+        player?.setSubtitleDelay(0)
     }
-    var canAdjustTiming: Bool { !subtitleCues.isEmpty && !selectedSubtitle.hasPrefix("embedded:") }
+    var canAdjustTiming: Bool { !subtitleCues.isEmpty || requestedSubtitle != nil }
     private func rememberSelection(_ id: String) {
         savedSelection = id
         SubtitleTimingStore.select(id, episode: episodeID, release: releaseKey)
@@ -330,29 +291,22 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         guard value.isValid else { return }
         timing = value; error = nil
         SubtitleTimingStore.save(value, episode: episodeID, release: releaseKey, subtitle: selectedSubtitle)
+        if requestedSubtitle != nil { player?.setSubtitleDelay(value.offset) }
         refreshText()
     }
     func refreshText(at seconds: Double? = nil) {
         guard !cues.isEmpty else { return }
-        text = TimedSubtitles.text(at: timing.subtitleTime(at: seconds ?? player?.currentTime().seconds ?? 0), cues: cues)
+        let line = TimedSubtitles.text(at: timing.subtitleTime(at: seconds ?? player?.position ?? 0), cues: cues)
+        if line != text { text = line }
     }
     func detach() {
         revision = UUID(); off(userInitiated: false)
-        if let output { player?.currentItem?.remove(output) }
-        if let observer { player?.removeTimeObserver(observer) }
-        readinessObserver = nil; requestedAudio = nil; requestedSubtitle = nil
-        sizeObserver = nil; presentationSize = .zero
-        output = nil; observer = nil; player = nil; audio = []; embedded = []; external = []; cached = []
-        audioGroup = nil; subtitleGroup = nil; audioNotice = nil; subtitleStatus = nil; isFindingSubtitles = false; userChoseSubtitle = false; userChoseAudio = false
+        requestedAudio = nil; requestedSubtitle = nil
+        presentationSize = .zero
+        player = nil; audio = []; embedded = []; external = []; cached = []
+        audioNotice = nil; subtitleStatus = nil; isFindingSubtitles = false; userChoseSubtitle = false; userChoseAudio = false
         hasAllOnlineResults = false
         providerStatuses = []
-    }
-    nonisolated func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString], nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
-        let value = strings.map(\.string).joined(separator: "\n")
-        Task { @MainActor in
-            guard self.output === output, self.selectedSubtitle.hasPrefix("embedded:") else { return }
-            self.text = value
-        }
     }
 }
 

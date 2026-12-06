@@ -21,14 +21,22 @@ final class PlaybackUITests: XCTestCase {
         XCTAssertTrue(audio.exists)
         XCTAssertFalse(subtitles.isEnabled)
         XCTAssertFalse(audio.isEnabled)
-        capture(app, "Episode loading skeleton")
+        let slider = app.sliders["Playback position"]
+        XCTAssertTrue(slider.exists)
+        XCTAssertFalse(slider.isEnabled)
+        let initialTimeline = slider.frame
+        capture(app, "Episode controls while loading")
 
         XCTAssertTrue(app.staticTexts["Playback unavailable"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["Try Again"].exists)
-        let sources = app.buttons["Playback source"].firstMatch
-        XCTAssertTrue(sources.exists)
+        XCTAssertEqual(slider.frame, initialTimeline)
+        let sources = app.buttons["Open sources panel"]
+        XCTAssertTrue(sources.isEnabled)
         sources.tap()
-        XCTAssertTrue(app.buttons["Other release"].waitForExistence(timeout: 5))
+        let alternative = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Other release")).firstMatch
+        XCTAssertTrue(alternative.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Playback source"].exists)
+        capture(app, "Shared source picker after a playback error")
     }
 
     @MainActor func testSubtitlePanelExpandsAnInProgressLanguageSearch() {
@@ -44,6 +52,7 @@ final class PlaybackUITests: XCTestCase {
         open.tap()
         let panel = app.buttons["Open subtitles panel"]
         XCTAssertTrue(panel.waitForExistence(timeout: 15))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: panel); waitForExpectations(timeout: 15)
         panel.tap()
         let refresh = app.buttons["Find online subtitles"]
         XCTAssertTrue(refresh.exists)
@@ -61,6 +70,7 @@ final class PlaybackUITests: XCTestCase {
         open.tap()
         let captions = app.buttons["Open subtitles panel"]
         XCTAssertTrue(captions.waitForExistence(timeout: 20), app.debugDescription)
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: captions); waitForExpectations(timeout: 20)
         let episodeVideo = app.otherElements["episode-video"]
         XCTAssertTrue(episodeVideo.exists)
         XCTAssertLessThan(episodeVideo.frame.maxY, captions.frame.minY)
@@ -156,34 +166,31 @@ final class PlaybackUITests: XCTestCase {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
     }
     @MainActor
-    func testPhoneAudioSubtitlesAnime4KAndFullscreen() {
+    func testPhoneAudioTracksAndFullscreen() {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication(); app.launch()
         let open = app.buttons["Open test episode"]
         XCTAssertTrue(open.waitForExistence(timeout: 15))
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: open); waitForExpectations(timeout: 15)
         open.tap()
-        let settings = app.buttons["Playback settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 15), app.debugDescription)
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["Audio"].waitForExistence(timeout: 10), app.debugDescription)
-        app.buttons["Audio"].tap()
-        XCTAssertTrue(app.buttons["English"].waitForExistence(timeout: 5), app.debugDescription)
-        app.buttons["English"].tap()
-        settings.tap(); app.buttons["Subtitles"].tap()
-        let subtitle = app.buttons["English"].firstMatch
-        XCTAssertTrue(subtitle.waitForExistence(timeout: 5), app.debugDescription); subtitle.tap()
-        // The overlay is shared by the AVPlayer and Metal paths.
-        settings.tap(); app.buttons["Anime4K on this iPhone"].tap()
-        let fast = app.buttons["Mode A (Fast)"]
-        XCTAssertTrue(fast.waitForExistence(timeout: 5), app.debugDescription); fast.tap()
+        let audio = app.buttons["Open audio panel"]
+        XCTAssertTrue(audio.waitForExistence(timeout: 15))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: audio); waitForExpectations(timeout: 20)
+        audio.tap()
+        let english = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "English")).firstMatch
+        XCTAssertTrue(english.waitForExistence(timeout: 5), app.debugDescription)
+        english.tap()
+        app.buttons["Close playback panel"].tap()
         app.buttons["Enter full screen"].tap()
         XCTAssertTrue(app.buttons["Exit full screen"].waitForExistence(timeout: 10), app.debugDescription)
         XCUIDevice.shared.orientation = .landscapeLeft
         expectation(for: NSPredicate { _, _ in app.frame.width > app.frame.height }, evaluatedWith: app)
         waitForExpectations(timeout: 10)
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Anime4K fullscreen prototype"; shot.lifetime = .keepAlways; add(shot)
+        capture(app, "libmpv fullscreen player")
+        if !app.buttons["Exit full screen"].exists { app.tap() }
         app.buttons["Exit full screen"].tap()
+        XCUIDevice.shared.orientation = .portrait
         app.buttons["Close player"].tap()
         XCTAssertTrue(open.waitForExistence(timeout: 5))
     }
@@ -197,15 +204,18 @@ final class PlaybackUITests: XCTestCase {
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: open); waitForExpectations(timeout: 15)
         open.tap()
         let settings = app.buttons["Playback settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 15)); settings.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 20)
+        settings.tap()
         app.buttons["Play on Home PC"].tap()
-        XCTAssertTrue(app.sliders["Playback position"].waitForExistence(timeout: 40), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "· Home PC")).firstMatch.waitForExistence(timeout: 40))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 40)
         settings.tap()
         let audio = app.buttons["PC audio"]
         XCTAssertTrue(audio.waitForExistence(timeout: 20), app.debugDescription); audio.tap()
         let english = app.buttons["eng"]
         XCTAssertTrue(english.waitForExistence(timeout: 5), app.debugDescription); english.tap()
-        XCTAssertTrue(app.sliders["Playback position"].waitForExistence(timeout: 40), app.debugDescription)
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 40)
         settings.tap(); app.buttons["PC subtitles"].tap()
         let subtitle = app.buttons["eng"].firstMatch
         XCTAssertTrue(subtitle.waitForExistence(timeout: 5), app.debugDescription); subtitle.tap()

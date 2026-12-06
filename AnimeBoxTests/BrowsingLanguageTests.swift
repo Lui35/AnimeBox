@@ -65,22 +65,20 @@ final class BrowsingLanguageTests: XCTestCase {
         XCTAssertNil(URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment)
     }
 
-    @MainActor func testNativeJapaneseDefaultAndLateSubtitlesDoNotOverrideManualChoice() async throws {
+    @MainActor func testJapaneseDefaultAndLateSubtitlesDoNotOverrideManualChoice() async throws {
         let oldAudio = UserDefaults.standard.object(forKey: "playback.audioLanguage")
         let oldSubs = UserDefaults.standard.object(forKey: "playback.subtitleLanguage")
         UserDefaults.standard.set("ja", forKey: "playback.audioLanguage")
         UserDefaults.standard.set("ar", forKey: "playback.subtitleLanguage")
         defer { UserDefaults.standard.set(oldAudio, forKey: "playback.audioLanguage"); UserDefaults.standard.set(oldSubs, forKey: "playback.subtitleLanguage") }
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "LanguageDefaults", withExtension: "mp4"))
-        let player = AVPlayer()
-        PlaybackTestClock.configure(player)
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        let player = try await openFixturePlayback(url)
         let tracks = PlaybackTracks()
-        defer { tracks.detach(); player.replaceCurrentItem(with: nil) }
-        await tracks.attach(player: player, episodeID: "fixture:languages", subtitles: [], releaseKey: "release-a")
+        defer { tracks.detach(); player.close() }
+        tracks.attach(player: player, episodeID: "fixture:languages", subtitles: [], releaseKey: "release-a")
         let selected = try XCTUnwrap(tracks.audio.first { $0.displayName == tracks.selectedAudio })
         XCTAssertTrue(PlaybackTracks.matches(selected, language: "ja"))
-        XCTAssertEqual(tracks.selectedAudioIndex, 1, "The file defaults to English; Japanese must be explicitly selected")
+        XCTAssertEqual(tracks.selectedAudioLanguage, "ja", "The file defaults to English; Japanese must be explicitly selected")
         let english = try XCTUnwrap(tracks.audio.first { PlaybackTracks.matches($0, language: "en") })
         tracks.selectAudio(english)
         tracks.off()
@@ -90,46 +88,38 @@ final class BrowsingLanguageTests: XCTestCase {
         XCTAssertEqual(tracks.external.count, 1)
     }
     @MainActor func testArabicSubtitleFallbackRendersAndCachesPerRelease() async throws {
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try AVAudioSession.sharedInstance().setActive(true)
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [BrowsingFixture.self]
         let tracks = PlaybackTracks(subtitleSession: URLSession(configuration: config))
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Tracks", withExtension: "mp4"))
-        let player = AVPlayer()
-        PlaybackTestClock.configure(player)
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        let player = try await openFixturePlayback(url)
         let id = "fixture:arabic-\(UUID())"
-        defer { tracks.detach(); player.pause(); player.replaceCurrentItem(with: nil); try? FileManager.default.removeItem(at: SubtitleCache.location(id)) }
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "release-a")
+        defer { tracks.detach(); player.close(); try? FileManager.default.removeItem(at: SubtitleCache.location(id)) }
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "release-a")
         tracks.addOnlineSubtitles([.init(id: "ar", url: URL(string: "https://subs.example/ar.srt")!, lang: "ara", name: "Matching release")])
+        player.onTime = { [weak player] time in
+            tracks.update(at: time, size: player?.presentationSize ?? .zero)
+        }
         player.play()
-        for _ in 0..<70 { if tracks.text.contains("ترجمة") { break }; try await Task.sleep(for: .milliseconds(100)) }
-        XCTAssertGreaterThan(player.currentTime().seconds, 0.5, "status=\(player.currentItem?.status.rawValue ?? -1), error=\((player.currentItem?.error as NSError?)?.code ?? 0)")
-        XCTAssertTrue(tracks.text.contains("ترجمة"))
+        try await awaitPlayback { tracks.text.contains("ترجمة") }
+        XCTAssertGreaterThanOrEqual(player.position, 0.5)
         XCTAssertEqual(SubtitleCache.load(id).first?.releaseKey, "release-a")
         XCTAssertEqual(SubtitleCache.load(id).first?.name, "Matching release")
         tracks.detach()
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "release-b")
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "release-b")
         XCTAssertTrue(tracks.cached.isEmpty, "Subtitles from a different release must not be automatically reused")
     }
 
-    @MainActor func testMatroskaDefaultsToJapaneseAndArabicInSharedOverlay() async throws {
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try AVAudioSession.sharedInstance().setActive(true)
+    @MainActor func testMatroskaDefaultsToJapaneseAndEmbeddedArabic() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "LanguageDefaults", withExtension: "mkv"))
-        let remux = try await MatroskaPlayback.prepare(url)
-        let player = AVPlayer()
-        PlaybackTestClock.configure(player)
-        player.replaceCurrentItem(with: AVPlayerItem(asset: remux.asset))
+        let player = try await openFixturePlayback(url)
         let tracks = PlaybackTracks()
-        defer { tracks.detach(); player.pause(); player.replaceCurrentItem(with: nil); withExtendedLifetime(remux) {} }
-        await tracks.attach(player: player, episodeID: "fixture:embedded-arabic", subtitles: [])
-        XCTAssertEqual(tracks.selectedAudioIndex, 1)
+        defer { tracks.detach(); player.close() }
+        tracks.attach(player: player, episodeID: "fixture:embedded-arabic", subtitles: [])
+        XCTAssertEqual(tracks.selectedAudioLanguage, "ja")
         XCTAssertFalse(tracks.needsSubtitleLookup, "Embedded Arabic must avoid an unnecessary online lookup")
         player.play()
-        for _ in 0..<70 { if tracks.text.contains("ترجمة") { break }; try await Task.sleep(for: .milliseconds(100)) }
-        XCTAssertGreaterThan(player.currentTime().seconds, 0.5, "status=\(player.currentItem?.status.rawValue ?? -1), error=\((player.currentItem?.error as NSError?)?.code ?? 0)")
-        XCTAssertTrue(tracks.text.contains("ترجمة"))
+        try await awaitPlayback { player.embeddedSubtitleText?.contains("ترجمة") == true }
+        XCTAssertGreaterThan(player.position, 0)
     }
 
 }

@@ -64,18 +64,18 @@ final class SubtitleSyncTests: XCTestCase {
         let id = "fixture:sync-\(UUID())", subtitle = "ar-sync"
         defer { UserDefaults.standard.removeObject(forKey: SubtitleTimingStore.key(episode: id, release: "a", subtitle: subtitle)) }
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Tracks", withExtension: "mp4"))
-        let player = AVPlayer(url: url), tracks = PlaybackTracks()
-        defer { tracks.detach(); player.replaceCurrentItem(with: nil) }
+        let player = try await openFixturePlayback(url), tracks = PlaybackTracks()
+        defer { tracks.detach(); player.close() }
         let value = CachedSubtitle(id: subtitle, language: "ar", cues: [.init(start: 1, end: 2, text: "مرحباً")], releaseKey: "a")
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
         tracks.selectCached(value)
         tracks.refreshText(at: 1.5); XCTAssertEqual(tracks.text, "مرحباً")
         tracks.adjustTiming(by: 1)
         tracks.refreshText(at: 1.5); XCTAssertEqual(tracks.text, "")
         tracks.refreshText(at: 2.5); XCTAssertEqual(tracks.text, "مرحباً")
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
         tracks.selectCached(value); XCTAssertEqual(tracks.timing.offset, 1)
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "b")
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "b")
         tracks.selectCached(value); XCTAssertEqual(tracks.selectedSubtitle, "off")
         var other = value; other.releaseKey = "b"
         tracks.selectCached(other); XCTAssertEqual(tracks.timing.offset, 0)

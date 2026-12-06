@@ -1,5 +1,7 @@
 import AVFoundation
 import Foundation
+import Libavformat
+import Libavutil
 import CryptoKit
 
 struct EpisodeDownload: Codable, Identifiable {
@@ -277,22 +279,10 @@ final class EpisodeDownloads: NSObject, ObservableObject {
                 }
                 let name = exportName(record.anime.name + " - " + record.episode.name)
                 if record.isHLS {
-                    let asset = AVURLAsset(url: source)
-                    guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough),
-                          session.supportedFileTypes.contains(.mp4) else { throw DownloadError.exportUnsupported }
-                    session.outputURL = uniqueExportURL(in: folder, name: name, extension: "mp4")
-                    session.outputFileType = .mp4
-                    // AVFoundation permits cancelling an export from another thread.
-                    nonisolated(unsafe) let cancellableSession = session
-                    await withTaskCancellationHandler {
-                        await session.export()
-                    } onCancel: {
-                        cancellableSession.cancelExport()
-                    }
-                    try Task.checkCancellation()
-                    guard session.status == .completed else { throw session.error ?? DownloadError.exportUnsupported }
+                    let target = uniqueExportURL(in: folder, name: name, extension: "mp4")
+                    try await DownloadedMedia.exportHLS(source, to: target)
                 } else {
-                    let target = uniqueExportURL(in: folder, name: name, extension: MatroskaPlayback.isMatroska(source) ? "mkv" : source.pathExtension)
+                    let target = uniqueExportURL(in: folder, name: name, extension: DownloadedMedia.isMatroska(source) ? "mkv" : source.pathExtension)
                     try manager.copyItem(at: source, to: target)
                 }
             }
@@ -350,29 +340,13 @@ final class EpisodeDownloads: NSObject, ObservableObject {
                 let source = PlaybackSource(url: candidate.url, note: candidate.title)
                 for track in candidate.subtitles { _ = try? await SubtitleCache.fetch(track, episodeID: record.id, releaseKey: candidate.cacheKey) }
                 let (url, isHLS) = await Self.downloadSource(source.url)
-                let configuration: AVAssetDownloadConfiguration?
-                if isHLS {
-                    let asset = AVURLAsset(url: url)
-                    let (duration, isPlayable, isProtected) = try await asset.load(.duration, .isPlayable, .hasProtectedContent)
-                    guard duration.isNumeric, duration.seconds > 0, isPlayable, !isProtected else {
-                        throw DownloadError.unsupported
-                    }
-                    configuration = AVAssetDownloadConfiguration(asset: asset, title: record.episode.name)
-                } else {
-                    configuration = nil
-                }
+                guard !isHLS else { throw DownloadError.hlsSource }
                 try Task.checkCancellation()
                 guard records[record.id]?.transferID == record.transferID else { return }
-
-                let task: URLSessionTask
-                if let configuration {
-                    task = streams.makeAssetDownloadTask(downloadConfiguration: configuration)
-                } else {
-                    task = files.downloadTask(with: url)
-                }
+                let task = files.downloadTask(with: url)
                 var downloading = record
                 downloading.status = .downloading
-                downloading.isHLS = isHLS
+                downloading.isHLS = false
                 downloading.sourceReleaseKey = candidate.cacheKey
                 task.taskDescription = record.transferID.uuidString
                 save(downloading)
@@ -417,13 +391,13 @@ final class EpisodeDownloads: NSObject, ObservableObject {
             defer { validating.remove(record.transferID) }
             do {
                 guard let url = mediaURL(for: record), FileManager.default.fileExists(atPath: url.path) else { throw DownloadError.missing }
-                if MatroskaPlayback.isMatroska(url) {
-                    try await MatroskaPlayback.validateDownload(url)
-                } else {
+                if record.isHLS {
                     let asset = AVURLAsset(url: url)
-                    guard try await asset.load(.isPlayable), !record.isHLS || asset.assetCache?.isPlayableOffline == true else {
+                    guard try await asset.load(.isPlayable), asset.assetCache?.isPlayableOffline == true else {
                         throw DownloadError.unsupported
                     }
+                } else {
+                    try await DownloadedMedia.validate(url)
                 }
                 guard records[record.id]?.transferID == record.transferID,
                       records[record.id]?.status == .downloading else { return }
@@ -580,8 +554,46 @@ extension EpisodeDownloads: URLSessionDownloadDelegate, AVAssetDownloadDelegate 
     }
 }
 
+enum DownloadedMedia {
+    static func isMatroska(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 4)) == Data([0x1a, 0x45, 0xdf, 0xa3])
+    }
+
+    static func exportHLS(_ source: URL, to target: URL) async throws {
+        let asset = AVURLAsset(url: source)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough),
+              session.supportedFileTypes.contains(.mp4) else { throw DownloadError.exportUnsupported }
+        session.outputURL = target
+        session.outputFileType = .mp4
+        nonisolated(unsafe) let cancellableSession = session
+        await withTaskCancellationHandler {
+            await session.export()
+        } onCancel: {
+            cancellableSession.cancelExport()
+        }
+        try Task.checkCancellation()
+        guard session.status == .completed else { throw session.error ?? DownloadError.exportUnsupported }
+    }
+
+    static func validate(_ url: URL) async throws {
+        try await Task.detached(priority: .utility) {
+            var asset: UnsafeMutablePointer<AVFormatContext>?
+            guard avformat_open_input(&asset, url.path, nil, nil) >= 0, let context = asset else {
+                throw DownloadError.unsupported
+            }
+            defer { avformat_close_input(&asset) }
+            guard avformat_find_stream_info(context, nil) >= 0,
+                  av_find_best_stream(context, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0) >= 0 else {
+                throw DownloadError.unsupported
+            }
+        }.value
+    }
+}
+
 enum DownloadError: LocalizedError {
-    case interrupted, missing, unsupported, exportUnsupported
+    case interrupted, missing, unsupported, exportUnsupported, legacyHLS, hlsSource
     case removalFailed(count: Int, reason: String)
 
     var errorDescription: String? {
@@ -589,7 +601,9 @@ enum DownloadError: LocalizedError {
         case .interrupted: "The download was interrupted. Try again when you’re connected."
         case .missing: "This video is missing from the device. Download it again."
         case .unsupported: "This source couldn’t be saved for offline playback."
-        case .exportUnsupported: "This streaming download can’t be converted to a video file by iOS. Your download is still available to watch in AnimeBox."
+        case .exportUnsupported: "iOS could not export this streaming download as a video file."
+        case .legacyHLS: "This older streaming download could not be reopened. Open the episode from its series to stream it again."
+        case .hlsSource: "This source is a streaming playlist. Save a direct video file for offline playback."
         case .removalFailed(let count, let reason): "Couldn’t delete all downloads. \(count) \(count == 1 ? "episode remains" : "episodes remain") in Downloads. \(reason)"
         }
     }

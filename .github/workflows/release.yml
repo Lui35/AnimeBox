@@ -19,9 +19,7 @@ jobs:
       - name: Prepare tools
         run: |
           brew install xcodegen
-          ThirdParty/gm-player/Scripts/build-ffmpeg.sh ios ios-sim
           xcodegen generate
-          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Package application and independent feed
         run: |
           Scripts/build-unsigned-ipa.sh
@@ -29,7 +27,9 @@ jobs:
           python3 Scripts/generate-source.py "Build/Unsigned/$IPA_NAME" "$GITHUB_REF_NAME" Build/Unsigned/source.json --repository "$GITHUB_REPOSITORY"
           (cd Build/Unsigned && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
           python3 Scripts/package-companion.py Build/Unsigned/AnimeBox-HomePC.zip
-          cp ThirdParty/gm-player/build/ffmpeg/src/ffmpeg-8.1.1.tar.xz Build/Unsigned/
+          curl -fLsS --retry 3 -o Build/Unsigned/MPVKit-1.1.0-n9.0.2-source.tar.gz https://codeload.github.com/mpvkit/MPVKit/tar.gz/refs/tags/1.1.0-n9.0.2
+          curl -fLsS --retry 3 -o Build/Unsigned/mpv-0.41.0-source.tar.gz https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.41.0
+          curl -fLsS --retry 3 -o Build/Unsigned/ffmpeg-9.0.2-source.tar.gz https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n9.0.2
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}

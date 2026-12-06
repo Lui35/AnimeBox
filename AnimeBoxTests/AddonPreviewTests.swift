@@ -111,18 +111,18 @@ final class AddonPreviewTests: XCTestCase {
         let id = "fixture:choice-" + UUID().uuidString
         defer { UserDefaults.standard.removeObject(forKey: SubtitleTimingStore.selectionKey(episode: id, release: "a")) }
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Tracks", withExtension: "mp4"))
-        let player = AVPlayer(url: url), tracks = PlaybackTracks()
-        defer { tracks.detach(); player.replaceCurrentItem(with: nil); try? FileManager.default.removeItem(at: SubtitleCache.location(id)) }
+        let player = try await openFixturePlayback(url), tracks = PlaybackTracks()
+        defer { tracks.detach(); player.close(); try? FileManager.default.removeItem(at: SubtitleCache.location(id)) }
         let a = CachedSubtitle(id: "ar-a", language: "ar", cues: [.init(start: 0, end: 20, text: "أ")], releaseKey: "a")
         let b = CachedSubtitle(id: "ar-b", language: "ar", cues: [.init(start: 0, end: 20, text: "ب")], releaseKey: "a")
         let file = SubtitleCache.location(id)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode([a, b]).write(to: file)
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
         tracks.selectCached(b)
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "a")
         XCTAssertEqual(tracks.selectedSubtitle, "ar-b")
-        await tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "b")
+        tracks.attach(player: player, episodeID: id, subtitles: [], releaseKey: "b")
         XCTAssertEqual(tracks.selectedSubtitle, "off")
     }
     private func api(recorder: ProviderRecorder) -> CatalogAPI {

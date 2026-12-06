@@ -1,4 +1,3 @@
-import AVFoundation
 import SwiftUI
 
 enum PlaybackPanelTab: String, CaseIterable, Identifiable {
@@ -10,6 +9,8 @@ enum PlaybackPanelTab: String, CaseIterable, Identifiable {
 struct PlaybackPanelLauncher: View {
     let onSelect: (PlaybackPanelTab) -> Void
     var onInteraction: (Bool) -> Void = { _ in }
+    var playbackReady = true
+    var sourcesReady = true
     var body: some View {
         HStack(spacing: 8) {
             ForEach(PlaybackPanelTab.allCases) { tab in
@@ -18,7 +19,10 @@ struct PlaybackPanelLauncher: View {
                         Image(systemName: tab.icon).font(.body.weight(.semibold))
                         Text(tab.rawValue).font(.caption2.weight(.semibold))
                     }.frame(maxWidth: .infinity, minHeight: 48)
-                }.accessibilityLabel("Open \(tab.rawValue.lowercased()) panel")
+                }
+                .accessibilityLabel("Open \(tab.rawValue.lowercased()) panel")
+                .disabled(tab == .sources ? !sourcesReady : !playbackReady)
+                .opacity((tab == .sources ? sourcesReady : playbackReady) ? 1 : 0.55)
             }
         }.buttonStyle(.plain).foregroundStyle(.white)
             .padding(6).background(CloudTheme.ink.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
@@ -31,7 +35,7 @@ struct PlaybackPanel: View {
     @Environment(\.dismiss) private var dismiss
     var close: (() -> Void)? = nil
     @ObservedObject var tracks: PlaybackTracks
-    let player: AVPlayer
+    let player: PlaybackSession?
     let title: String
     let releaseName: String
     let sources: [StreamCandidate]
@@ -44,11 +48,9 @@ struct PlaybackPanel: View {
     var selectPCAudio: ((HomePCTrack) -> Void)?
     var selectPCSubtitle: ((HomePCTrack) -> Void)?
     var isEnhanced = false
-    var selectEnhancement: ((Anime4KPlaybackMode) -> Void)?
     var playOnPC: (() -> Void)?
     var useOriginal: (() -> Void)?
-    @AppStorage("playback.anime4k.mode") private var anime4KMode = "off"
-    @State var tab: PlaybackPanelTab
+    @Binding var tab: PlaybackPanelTab?
     @State private var subtitleFilter = ""
     @State private var showSubtitleAdjustments = false
     @State private var requestedOnlineResults = false
@@ -100,12 +102,13 @@ struct PlaybackPanel: View {
                                 .padding(.horizontal, 16).frame(minHeight: 44)
                                 .background(tab == value ? CloudTheme.cyan : .white.opacity(0.07), in: Capsule())
                                 .foregroundStyle(tab == value ? CloudTheme.ink : .white)
-                        }.accessibilityAddTraits(tab == value ? [.isSelected] : []).id(value)
+                        }.disabled(player?.state != .ready && player?.state != .ended && value != .sources)
+                        .accessibilityAddTraits(tab == value ? [.isSelected] : []).id(value)
                     }
                 }.padding(.horizontal, 20)
                 }
-                .onAppear { proxy.scrollTo(tab, anchor: .center) }
-                .onChange(of: tab) { _, value in proxy.scrollTo(value, anchor: .center) }
+                .onAppear { if let tab { proxy.scrollTo(tab, anchor: .center) } }
+                .onChange(of: tab) { _, value in if let value { proxy.scrollTo(value, anchor: .center) } }
             }.padding(.bottom, 16)
             Divider().overlay(.white.opacity(0.08))
             ScrollView {
@@ -115,16 +118,17 @@ struct PlaybackPanel: View {
                     case .audio: audioContent
                     case .sources: sourceContent
                     case .playback: videoContent
+                    case nil: EmptyView()
                     }
                 }.padding(16)
             }.scrollDismissesKeyboard(.interactively)
-                .id(tab.rawValue + (showSubtitleAdjustments ? ":tools" : ":results"))
+                .id((tab?.rawValue ?? "") + (showSubtitleAdjustments ? ":tools" : ":results"))
                 .accessibilityIdentifier("playback-inspector-results")
           }
         }
         .foregroundStyle(.white).background(CloudTheme.ink).tint(CloudTheme.cyan).buttonStyle(.plain)
         .preferredColorScheme(.dark)
-        .onAppear { speed = player.defaultRate }
+        .onAppear { speed = player?.speed ?? 1 }
         .task(id: shouldLoadOnlineResults) {
             guard shouldLoadOnlineResults else { return }
             requestedOnlineResults = true
@@ -214,7 +218,9 @@ struct PlaybackPanel: View {
                 SubtitleDelayControls(tracks: tracks)
                 Text("Earlier if text appears late. Later if text appears before the dialogue.").font(.caption).foregroundStyle(CloudTheme.muted)
                 HStack {
-                    Button("Sync to dialogue") { captureFrame(drift: false) }.frame(minHeight: 44)
+                    if !tracks.subtitleCues.isEmpty {
+                        Button("Sync to dialogue") { captureFrame(drift: false) }.frame(minHeight: 44)
+                    }
                     Spacer()
                     Button("Reset") { tracks.resetTiming() }.frame(minHeight: 44)
                 }
@@ -226,7 +232,7 @@ struct PlaybackPanel: View {
             }.padding(16).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
         }
         Toggle("Replay five seconds when switching", isOn: $replayOnChange).font(.footnote)
-        heading("Appearance", detail: "Shared by normal, Anime4K and PC playback.")
+        heading("Appearance", detail: "Applies to subtitles during playback.")
         VStack(alignment: .leading, spacing: 12) {
             Text("Text size · \(Int(subtitleSize))")
             Slider(value: $subtitleSize, in: 12...44, step: 1).accessibilityLabel("Subtitle text size")
@@ -258,7 +264,7 @@ struct PlaybackPanel: View {
     }
     @ViewBuilder private var sourceContent: some View {
         heading("Playback sources", detail: "Changing release reloads the video. Each release has its own subtitle timing.")
-        if sources.isEmpty { Text("Playing a saved copy on this phone.").foregroundStyle(CloudTheme.muted) }
+        if sources.isEmpty { Text("No online sources are available.").foregroundStyle(CloudTheme.muted) }
         ForEach(Array(sources.enumerated()), id: \.element.id) { index, value in
             choice(value.title.isEmpty ? "Source \(index + 1)" : value.title,
                    detail: value.filename ?? "Direct video", selected: value.id == selectedSourceID) { dismissPanel(); selectSource(value) }
@@ -268,7 +274,7 @@ struct PlaybackPanel: View {
         heading("Playback speed", detail: "Audio, video and subtitles follow the same playback clock.")
         LazyVGrid(columns: [.init(.adaptive(minimum: 80))], spacing: 8) {
             ForEach([Float(0.75), 1, 1.25, 1.5, 2], id: \.self) { value in
-                Button { speed = value; player.defaultRate = value; if player.rate != 0 { player.rate = value } } label: {
+                Button { speed = value; player?.speed = value } label: {
                     Text(String(format: "%g×", value)).font(.headline).frame(maxWidth: .infinity, minHeight: 48)
                         .background(speed == value ? CloudTheme.cyan : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(speed == value ? CloudTheme.ink : .white)
@@ -278,14 +284,6 @@ struct PlaybackPanel: View {
         heading("Picture size", detail: "Fit shows the whole frame. Fill crops the edges to fill the screen.")
         choice("Fit", detail: "Original aspect ratio", selected: videoFit == "fit") { videoFit = "fit" }
         choice("Fill", detail: "Crop to screen", selected: videoFit == "fill") { videoFit = "fill" }
-        heading("Enhancement", detail: isEnhanced ? "Playing an enhanced copy. Phone processing is off." : "Phone Anime4K uses the same audio and subtitle controls.")
-        if !isEnhanced, let selectEnhancement {
-            Picker("Phone Anime4K", selection: Binding(get: { anime4KMode }, set: { value in
-                if let mode = Anime4KPlaybackMode(rawValue: value) { selectEnhancement(mode) }
-            })) {
-                ForEach(Anime4KPlaybackMode.allCases) { mode in Text(mode.fullDisplayName).tag(mode.rawValue) }
-            }.pickerStyle(.menu).frame(minHeight: 44)
-        }
         if let playOnPC { Button("Enhance on Home PC") { dismissPanel(); playOnPC() }.frame(minHeight: 44) }
         if isEnhanced, let useOriginal { Button("Use original video") { dismissPanel(); useOriginal() }.frame(minHeight: 44) }
     }
@@ -306,7 +304,7 @@ struct PlaybackPanel: View {
     }
     private func dismissPanel() { finishSync(); if let close { close() } else { dismiss() } }
     private func finishSync() {
-        if shouldResumeAfterSync, player.currentItem != nil { player.play() }
+        if shouldResumeAfterSync { player?.play() }
         shouldResumeAfterSync = false; syncFrame = nil
     }
     private func resultNumber(_ id: String) -> Int { (tracks.external.firstIndex { $0.id == id } ?? 0) + 1 }
@@ -315,9 +313,9 @@ struct PlaybackPanel: View {
             (subtitleFilter.isEmpty || (name + " " + TrackLanguage.name(language)).localizedCaseInsensitiveContains(subtitleFilter))
     }
     private func captureFrame(drift: Bool) {
-        let position = player.currentTime().seconds
-        guard position.isFinite else { return }
-        shouldResumeAfterSync = player.rate != 0
+        guard let player else { return }
+        let position = player.position
+        shouldResumeAfterSync = player.isPlaying
         player.pause()
         syncFrame = SyncFrame(time: position, drift: drift)
     }

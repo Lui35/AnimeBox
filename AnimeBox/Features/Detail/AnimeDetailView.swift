@@ -642,8 +642,11 @@ struct PlayerSheet: View {
     let watchStatusEpisodes: [Episode]?
     @ObservedObject var progressStore: PlaybackProgressStore
     @State private var episode: Episode
-    @State private var player: AVPlayer?
-    @State private var matroskaPlayback: MatroskaPlayback?
+    @State private var player: PlaybackSession?
+    @State private var playbackReady = false
+    @State private var buffering = false
+    @State private var convertedDownloadURL: URL?
+    @State private var lastSavedPosition = 0.0
     @StateObject private var tracks = PlaybackTracks()
     @State private var pcAudioTracks: [HomePCTrack] = []
     @State private var pcSubtitleTracks: [HomePCTrack] = []
@@ -662,15 +665,9 @@ struct PlayerSheet: View {
     @State private var forceHomePC = false
     @State private var preferEnhancedDownload = false
     @State private var savingEnhanced = false
-    @State private var preparationMessage = "Preparing episode on your PC…"
+    @State private var preparationMessage = "Preparing playback…"
     @State private var error: String?
     @State private var assetDuration: Double = 0
-    @State private var timeObserver: Any?
-    @State private var itemFailureObserver: NSObjectProtocol?
-    @State private var stallObserver: NSObjectProtocol?
-    @State private var endObserver: NSObjectProtocol?
-    @State private var playbackStatusObserver: NSKeyValueObservation?
-    @State private var pcItemStatusObserver: NSKeyValueObservation?
     @StateObject private var displaySleep = PlaybackDisplaySleepController()
     @State private var retryToken = UUID()
     @State private var showingUpNext = false
@@ -685,10 +682,7 @@ struct PlayerSheet: View {
     @State private var introSkip: IntroSkipInterval?
     @State private var outroSkip: IntroSkipInterval?
     @State private var introPreparation = IntroSkipPreparation.preparing
-    @StateObject private var anime4KBenchmark = Anime4KBenchmarkController()
-    @StateObject private var pictureInPicture = PlaybackPictureInPicture()
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
-    @AppStorage("playback.anime4k.mode") private var anime4KModeRawValue = Anime4KPlaybackMode.off.rawValue
     @AppStorage private var nextEpisodeLeadTime: Int
 
     init(
@@ -716,19 +710,11 @@ struct PlayerSheet: View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                if let player, !anime4KBenchmark.isRunning {
-                    if !isFullscreen {
-                        PlaybackWorkspace(
-                            player: player, tracks: tracks, mode: anime4KMode, pictureInPicture: pictureInPicture,
-                            selection: $inspectorTab, onReplay: { showingUpNext = false },
-                            inspector: { playbackPanel(player: player, tab: $0) }
-                        ) {
-                            episodePage(player)
-                        }
+                if !isFullscreen {
+                    PlaybackWorkspace(player: player, tracks: tracks, selection: $inspectorTab,
+                        onReplay: { showingUpNext = false }, inspector: { _ in playbackPanel }) {
+                        episodePage
                     }
-                }
-                else if !isFullscreen {
-                    episodePage(nil)
                 }
             }
             .navigationTitle(episode.displayTitle)
@@ -741,14 +727,6 @@ struct PlayerSheet: View {
             }
         }
         .preferredColorScheme(.dark)
-        .overlay {
-            if !isFullscreen {
-                Anime4KBenchmarkOverlay(
-                    controller: anime4KBenchmark,
-                    applyMode: selectAnime4KMode
-                )
-            }
-        }
         .task(id: retryToken) {
             guard player == nil else { return }
             await preparePlayback(requestID: retryToken)
@@ -812,14 +790,13 @@ struct PlayerSheet: View {
                 tracks: tracks,
                 inspectorTab: $inspectorTab,
                 player: $player,
-                modeRawValue: $anime4KModeRawValue,
-                benchmark: anime4KBenchmark,
-                pictureInPicture: pictureInPicture,
+                playbackReady: $playbackReady,
+                buffering: $buffering,
+                hasSources: !sources.isEmpty,
                 isHomePC: $usesHomePC,
-                isEnhancedCopy: isPlayingEnhancedCopy,
                 continueOriginal: continueOriginalPlayback,
                 settingsMenu: playbackSettingsMenu,
-                panel: { AnyView(playbackPanel(player: $0, tab: $1)) },
+                panel: { AnyView(playbackPanel) },
                 introSkip: $introSkip,
                 outroSkip: $outroSkip,
                 showingPCSetup: $showingPCSetup,
@@ -828,7 +805,6 @@ struct PlayerSheet: View {
                 episodes: episodes,
                 isGuidedPlan: watchPlanBoundary != nil,
                 episode: $episode,
-                assetDuration: $assetDuration,
                 nextEpisodeLeadTime: $nextEpisodeLeadTime,
                 isEpisodeComplete: $showingUpNext,
                 playNext: playNextEpisode,
@@ -839,30 +815,31 @@ struct PlayerSheet: View {
         }
     }
 
-    private func episodePage(_ player: AVPlayer?) -> some View {
+    private var episodePage: some View {
         ScrollView {
             VStack(spacing: 12) {
                 playerHeader
-                Group {
-                    if let player {
-                        PlaybackSurface(player: player, mode: anime4KMode, pictureInPicture: pictureInPicture)
-                            .overlay { SubtitleOverlay(tracks: tracks, controlsVisible: false) }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("Episode video")
-                            .accessibilityIdentifier("episode-video")
-                    } else {
-                        playerPlaceholder
+                PlaybackSurface(player: player)
+                    .overlay {
+                        if playbackReady {
+                            SubtitleOverlay(tracks: tracks, controlsVisible: false)
+                            if buffering { ProgressView().tint(.white).accessibilityLabel("Buffering video") }
+                        } else {
+                            playerPlaceholder
+                        }
                     }
-                }
-                .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                .frame(maxWidth: 760)
+                    .accessibilityElement(children: playbackReady ? .ignore : .contain)
+                    .accessibilityLabel("Episode video")
+                    .accessibilityIdentifier("episode-video")
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .frame(maxWidth: 760)
 
-                if let player {
-                    PlaybackControls(
-                        player: player, assetDuration: assetDuration, areVisible: true, onInteraction: { _ in },
-                        isFullscreen: false, toggleFullscreen: enterFullscreen,
-                        onOpenPanel: { inspectorTab = $0 }, inline: true
-                    ) {
+                PlaybackControls(
+                    player: player, hasSources: !sources.isEmpty, areVisible: true, onInteraction: { _ in updateDisplaySleep() },
+                    isFullscreen: false, toggleFullscreen: enterFullscreen,
+                    onOpenPanel: { inspectorTab = $0 }, inline: true
+                ) {
+                    if playbackReady, let player {
                         HStack(alignment: .bottom, spacing: 16) {
                             if introSkipEnabled, let introSkip {
                                 IntroSkipButton(player: player, interval: introSkip)
@@ -871,20 +848,15 @@ struct PlayerSheet: View {
                             if !showingUpNext, let immediateNextEpisode {
                                 NextEpisodeButton(
                                     player: player, episode: immediateNextEpisode, preferredEpisode: nextEpisode,
-                                    alternateEpisode: alternateNextEpisode,
-                                    skippingFillers: watchPlanBoundary == nil && skipFillerEpisodes,
-                                    playAlternate: playAlternateNextEpisode, assetDuration: assetDuration,
-                                    leadTime: nextEpisodeLeadTime, outro: outroSkip, isEpisodeComplete: false,
-                                    action: playNextEpisode
+                                    alternateEpisode: alternateNextEpisode, skippingFillers: watchPlanBoundary == nil && skipFillerEpisodes,
+                                    playAlternate: playAlternateNextEpisode, leadTime: nextEpisodeLeadTime,
+                                    outro: outroSkip, isEpisodeComplete: false, action: playNextEpisode
                                 )
                             }
                         }
                     }
-                    .id(ObjectIdentifier(player))
-                    if showingUpNext { upNextPanel }
-                } else {
-                    placeholderControls
                 }
+                if showingUpNext { upNextPanel }
             }
             .padding(.bottom, 16)
             .frame(maxWidth: 820)
@@ -894,7 +866,7 @@ struct PlayerSheet: View {
     }
 
     private var playerPlaceholder: some View {
-        CloudTheme.panel.overlay {
+        CloudTheme.panel.opacity(0.97).overlay {
             if let error {
                 VStack(spacing: 8) {
                     Label("Playback unavailable", systemImage: "exclamationmark.triangle")
@@ -904,15 +876,17 @@ struct PlayerSheet: View {
                         .foregroundStyle(CloudTheme.muted)
                         .multilineTextAlignment(.center)
                         .lineLimit(4)
-                    Button("Try Again", action: retryPlayback)
-                        .frame(minHeight: 44)
+                    HStack {
+                        Button("Try Again", action: retryPlayback)
+                        if usesHomePC { Button("Continue original video", action: continueOriginalPlayback) }
+                    }.frame(minHeight: 44)
                 }
                 .padding(12)
                 .accessibilityIdentifier("episode-player-error")
             } else {
                 VStack(spacing: 12) {
                     ProgressView().tint(CloudTheme.cyan)
-                    Text(usesHomePC ? preparationMessage : selectedSource == nil ? "Preparing playback…" : "Opening selected source…")
+                    Text(preparationMessage)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(CloudTheme.muted)
                         .multilineTextAlignment(.center)
@@ -924,60 +898,6 @@ struct PlayerSheet: View {
         }
     }
 
-    private var placeholderControls: some View {
-        VStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                Capsule().fill(.white.opacity(0.13)).frame(height: 4)
-                Text("0:00").font(.caption.monospacedDigit()).foregroundStyle(CloudTheme.muted)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity)
-            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
-            .accessibilityHidden(true)
-            HStack(spacing: 24) {
-                placeholderTransport("gobackward.15", size: 56)
-                placeholderTransport("play.fill", size: 76)
-                placeholderTransport("goforward.15", size: 56)
-            }
-            .accessibilityHidden(true)
-            PlaybackPanelLauncher(onSelect: { _ in })
-                .disabled(true)
-                .opacity(0.56)
-            if !sources.isEmpty {
-                playbackSourceMenu
-                    .frame(minHeight: 44)
-            }
-            if usesHomePC {
-                Button("Continue original video", action: continueOriginalPlayback)
-                    .frame(minHeight: 44)
-            }
-        }
-        .padding(.horizontal, 12)
-    }
-
-    private func placeholderTransport(_ icon: String, size: CGFloat) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: size * 0.43, weight: .medium))
-            .frame(width: size, height: size)
-            .foregroundStyle(CloudTheme.muted)
-            .background(.black.opacity(0.45), in: Circle())
-    }
-
-    private var playbackSourceMenu: some View {
-        Menu("Playback source") {
-            ForEach(sources) { source in
-                Button(source.title.isEmpty ? "Direct video" : source.title) {
-                    selectPlaybackSource(source)
-                }
-            }
-        }
-    }
-
-    private var anime4KMode: Anime4KPlaybackMode {
-        usesHomePC || isPlayingEnhancedCopy ? .off : (Anime4KPlaybackMode(rawValue: anime4KModeRawValue) ?? .off)
-    }
-
     private var playerHeader: some View {
         HStack(spacing: 6) {
             Button(action: closePlayer) { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close player")
@@ -986,12 +906,12 @@ struct PlayerSheet: View {
                 Text(episode.displayTitle + (player != nil && usesHomePC ? " · Home PC" : player != nil && downloadedPlayback ? " · Offline" : ""))
                     .font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if player != nil || !sources.isEmpty { playbackSettingsMenu }
-            if player != nil {
-                PlaybackOutputControls(pictureInPicture: pictureInPicture, isEnhanced: anime4KMode.preset != nil, allowsAirPlay: !usesHomePC)
-                Button { enterFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44) }
-                    .accessibilityLabel("Enter full screen")
+            playbackSettingsMenu.disabled(!playbackReady)
+            Button(action: enterFullscreen) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
             }
+            .accessibilityLabel("Enter full screen")
+            .disabled(!playbackReady)
         }
         .buttonStyle(.plain).foregroundStyle(.white)
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -1005,7 +925,6 @@ struct PlayerSheet: View {
     private var playbackSettingsMenu: some View {
         Menu {
             PlaybackTrackMenus(tracks: tracks, findSubtitles: { startSubtitleLookup(force: true) })
-            if !sources.isEmpty { playbackSourceMenu }
             if usesHomePC {
                 Menu("PC audio") {
                     ForEach(pcAudioTracks) { track in
@@ -1056,11 +975,6 @@ struct PlayerSheet: View {
                             Button("Switch to original", action: continueOriginalPlayback)
                         }
                     }
-                } else {
-                    Section("Original video") {
-                        Anime4KModeMenu(mode: anime4KMode, selectMode: selectAnime4KMode, title: "Anime4K on this iPhone")
-                        Button("Run device benchmark", systemImage: "gauge.with.dots.needle.67percent", action: runAnime4KBenchmark)
-                    }
                 }
                 if HomePCSettings.shared.pairing != nil {
                     Button("Play on Home PC", systemImage: "desktopcomputer") {
@@ -1088,7 +1002,7 @@ struct PlayerSheet: View {
         .accessibilityLabel("Playback settings")
     }
 
-    private func playbackPanel(player: AVPlayer, tab: PlaybackPanelTab) -> some View {
+    private var playbackPanel: some View {
         PlaybackPanel(close: { inspectorTab = nil }, tracks: tracks, player: player, title: anime.name + " · " + episode.displayTitle,
             releaseName: selectedSource?.filename ?? selectedSource?.title ?? (usesHomePC ? "Home PC enhanced playback" : "Saved video"),
             sources: sources, selectedSourceID: selectedSource?.id, selectSource: selectPlaybackSource,
@@ -1105,9 +1019,9 @@ struct PlayerSheet: View {
                         tracks.selectCached(value)
                     } catch { tracks.error = "Could not extract this PC subtitle." }
                 }
-            }, isEnhanced: usesHomePC || isPlayingEnhancedCopy, selectEnhancement: selectAnime4KMode,
+            }, isEnhanced: usesHomePC || isPlayingEnhancedCopy,
             playOnPC: HomePCSettings.shared.pairing != nil && !usesHomePC ? { playOnPC(resolution: HomePCSettings.shared.resolution) } : nil,
-            useOriginal: continueOriginalPlayback, tab: tab)
+            useOriginal: continueOriginalPlayback, tab: $inspectorTab)
     }
 
     private func selectPlaybackSource(_ source: StreamCandidate) {
@@ -1171,23 +1085,11 @@ struct PlayerSheet: View {
         bypassHomePC = true
         forceHomePC = false
         preferEnhancedDownload = false
-        anime4KModeRawValue = Anime4KPlaybackMode.off.rawValue
         tearDownPlayer(deactivateAudio: false)
         retryToken = UUID()
     }
 
-    private func selectAnime4KMode(_ mode: Anime4KPlaybackMode) {
-        anime4KModeRawValue = mode.rawValue
-    }
-
-    private func runAnime4KBenchmark() {
-        guard let player else { return }
-        anime4KBenchmark.start(player: player)
-    }
-
     private func closePlayer() {
-        anime4KBenchmark.cancel()
-        pictureInPicture.stop()
         isFullscreen = false
         isPlayerVisible = false
         tearDownPlayer()
@@ -1207,11 +1109,12 @@ struct PlayerSheet: View {
         showingUpNext = false
         usesHomePC = false
         pcActiveAudioIndex = nil
+        preparationMessage = "Preparing playback…"
         configureAudioSession()
 
         do {
             var url: URL
-            var preparedPlayer: AVPlayer?
+            var headers: [String: String] = [:]
             let settings = HomePCSettings.shared
             let local = forceStream ? nil : model.downloads.localURL(for: episode.id, originalOnly: bypassHomePC && !preferEnhancedDownload)
             if forceHomePC || (!bypassHomePC && local == nil && !downloadedPlayback && settings.enabled && settings.pairing != nil) {
@@ -1226,7 +1129,26 @@ struct PlayerSheet: View {
             } else if preferEnhancedDownload, let enhanced = model.downloads.enhancedURL(for: episode.id) {
                 url = enhanced
             } else if let local {
-                url = local
+                if model.downloads.records[episode.id]?.isHLS == true,
+                   local != model.downloads.enhancedURL(for: episode.id) {
+                    preparationMessage = "Opening saved streaming download…"
+                    let converted = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".mp4")
+                    do {
+                        try await DownloadedMedia.exportHLS(local, to: converted)
+                        guard requestIsCurrent(requestID) else {
+                            try? FileManager.default.removeItem(at: converted)
+                            return
+                        }
+                        convertedDownloadURL = converted
+                        url = converted
+                    } catch {
+                        try? FileManager.default.removeItem(at: converted)
+                        if error is CancellationError { throw error }
+                        throw DownloadError.legacyHLS
+                    }
+                } else {
+                    url = local
+                }
             } else if downloadedPlayback {
                 throw DownloadError.missing
             } else {
@@ -1235,14 +1157,12 @@ struct PlayerSheet: View {
                     guard requestIsCurrent(requestID) else { return }
                     sources = resolved
                 }
-                guard let source = selectedSource ?? sources.first(where: { $0.headers.isEmpty }) ?? sources.first else {
+                guard let source = selectedSource ?? sources.first else {
                     throw APIError.emptyPlayback
                 }
                 selectedSource = source
-                let prepared = try await OnlinePlayback.prepare(source)
-                guard requestIsCurrent(requestID) else { return }
-                matroskaPlayback = prepared.remux
-                preparedPlayer = prepared.player
+                preparationMessage = "Opening selected source…"
+                headers = source.headers
                 url = source.url
             }
             guard requestIsCurrent(requestID) else { return }
@@ -1259,73 +1179,28 @@ struct PlayerSheet: View {
                     url = try await replacement.prepare { message in if requestIsCurrent(requestID) { preparationMessage = message } }
                 }
             }
-            let newPlayer: AVPlayer
-            if let preparedPlayer {
-                newPlayer = preparedPlayer
-                let seconds = newPlayer.currentItem?.duration.seconds ?? 0
-                assetDuration = seconds.isFinite ? seconds : 0
-            } else {
-                let asset: AVURLAsset
-                if MatroskaPlayback.isMatroska(url) {
-                    let remux = try await MatroskaPlayback.prepare(url)
-                    guard requestIsCurrent(requestID) else { return }
-                    matroskaPlayback = remux
-                    asset = remux.asset
-                } else { asset = AVURLAsset(url: url) }
-                async let loadedDuration = try? asset.load(.duration)
-                guard try await asset.load(.isPlayable) else { throw PlaybackPresentationError.notPlayable }
-                let seconds = await loadedDuration?.seconds ?? 0
-                guard requestIsCurrent(requestID) else { return }
-                assetDuration = seconds.isFinite ? seconds : 0
-                newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            }
-            guard let item = newPlayer.currentItem else { throw PlaybackPresentationError.notPlayable }
-            if usesHomePC {
-                item.preferredForwardBufferDuration = 6
-                newPlayer.allowsExternalPlayback = false
-            }
-            newPlayer.automaticallyWaitsToMinimizeStalling = true
-            player = newPlayer
-            playbackStatusObserver = newPlayer.observe(\.timeControlStatus, options: [.initial, .new]) { observedPlayer, _ in
-                Task { @MainActor in
-                    guard self.player === observedPlayer else { return }
-                    updateDisplaySleep()
-                }
-            }
-            installFailureObserver(for: item)
-            installEndObserver(for: item)
-            installProgressObserver(on: newPlayer)
-
-            if let saved = progressStore.progress(for: episode.id), saved.position >= 3 {
-                let resumeTime = CMTime(seconds: saved.position, preferredTimescale: 600)
-                await newPlayer.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: .zero)
-            }
-            guard requestIsCurrent(requestID) else {
-                if player === newPlayer { tearDownPlayer() }
-                return
-            }
+            guard requestIsCurrent(requestID) else { return }
             let download = model.downloads.records[episode.id]
             currentPlaybackReleaseKey = url.isFileURL
                 ? (url == model.downloads.enhancedURL(for: episode.id) ? download?.enhancedReleaseKey : download?.sourceReleaseKey)
                 : (selectedSource?.cacheKey ?? pcReleaseKey)
-            await tracks.attach(player: newPlayer, episodeID: episode.id, subtitles: selectedSource?.subtitles ?? [], releaseKey: currentPlaybackReleaseKey)
-            guard requestIsCurrent(requestID) else { return }
-            if usesHomePC { tracks.audioNotice = nil }
-            newPlayer.play()
-            startSubtitleLookup()
+            let newPlayer = PlaybackSession()
+            player = newPlayer
+            lastSavedPosition = progressStore.progress(for: episode.id)?.position ?? 0
+            installPlaybackCallbacks(on: newPlayer, requestID: requestID, requiresEpisodeAudio: !url.isFileURL && !usesHomePC)
+            try newPlayer.open(url, headers: headers, at: lastSavedPosition)
         } catch is CancellationError {
             return
         } catch {
             guard requestIsCurrent(requestID) else { return }
-            homePCSession?.stop()
-            homePCSession = nil
             self.error = playbackMessage(for: error)
-            updateDisplaySleep()
+            tearDownPlayer(deactivateAudio: false)
+
         }
     }
 
     private func startSubtitleLookup(force: Bool = false) {
-        guard player != nil, PlaybackPreferences.subtitleAddonEnabled, (force || PlaybackPreferences.subtitleLanguage() != "off"),
+        guard playbackReady, PlaybackPreferences.subtitleAddonEnabled, (force || PlaybackPreferences.subtitleLanguage() != "off"),
               force || tracks.needsSubtitleLookup else { return }
         subtitleSearchTask?.cancel()
         subtitleLookupID = UUID()
@@ -1438,10 +1313,8 @@ struct PlayerSheet: View {
         progressStore.clear(episodeID: episode.id)
         showingUpNext = false
         if let player {
-            Task {
-                await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-                player.play()
-            }
+            player.seek(to: 0)
+            player.play()
         } else {
             retryToken = UUID()
         }
@@ -1450,89 +1323,70 @@ struct PlayerSheet: View {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // AirPlay is already supported by the playback category. Passing the
-            // allowAirPlay option here returns paramErr (-50) on some real devices.
             try session.setCategory(.playback, mode: .moviePlayback)
             try session.setActive(true)
         } catch {
             // Audio-session conflicts must never prevent a valid video from loading.
-            // AVPlayer can still use the currently active session configuration.
         }
     }
 
-    private func installFailureObserver(for item: AVPlayerItem) {
-        stallObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { _ in
-            Task { @MainActor in
-                guard isPlayerVisible, player?.currentItem === item else { return }
-                reportPCPlaybackEvent("stall", error: item.error)
-            }
-        }
-
-        if usesHomePC {
-            pcItemStatusObserver = item.observe(\.status, options: [.new]) { observed, _ in
-                guard observed.status == .failed else { return }
-                Task { @MainActor in
-                    guard isPlayerVisible, player?.currentItem === observed else { return }
-                    reportPCPlaybackEvent("failure", error: observed.error)
-                    let detail = homePCSession?.failureMessage ?? observed.error?.localizedDescription ?? "The player could not read the enhanced stream."
-                    self.error = "The Home PC stream stopped. \(detail) Continue with the original video or try again."
+    private func installPlaybackCallbacks(on session: PlaybackSession, requestID: UUID, requiresEpisodeAudio: Bool) {
+        session.onStateChange = { [weak session] state in
+            guard let session, player === session, requestIsCurrent(requestID) else { return }
+            switch state {
+            case .opening:
+                break
+            case .ready:
+                guard !playbackReady else { return }
+                if requiresEpisodeAudio, session.audio.isEmpty {
+                    error = "The source returned a video without audio. Try again once the provider has prepared the episode."
                     tearDownPlayer(deactivateAudio: false)
+                    return
                 }
-            }
-        }
-        itemFailureObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemFailedToPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { notification in
-            let underlying = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            Task { @MainActor in
-                guard isPlayerVisible, player?.currentItem === item else { return }
-                reportPCPlaybackEvent("failure", error: underlying ?? item.error)
-                self.error = (usesHomePC ? homePCSession?.failureMessage : nil) ?? playbackMessage(for: underlying ?? item.error ?? PlaybackPresentationError.notPlayable)
+                playbackReady = true
+                assetDuration = session.duration
+                tracks.attach(player: session, episodeID: episode.id, subtitles: selectedSource?.subtitles ?? [], releaseKey: currentPlaybackReleaseKey)
+                if usesHomePC { tracks.audioNotice = nil }
+                session.play()
+                startSubtitleLookup()
+                updateDisplaySleep()
+            case .failed:
+                reportPCPlaybackEvent("failure")
+                error = (usesHomePC ? homePCSession?.failureMessage : nil) ?? session.error
                 tearDownPlayer(deactivateAudio: false)
-            }
-        }
-    }
-
-    private func reportPCPlaybackEvent(_ kind: String, error: Error?) {
-        guard usesHomePC, let player else { return }
-        homePCSession?.reportPlaybackEvent(kind, position: player.currentTime().seconds,
-            duration: player.currentItem?.duration.seconds ?? assetDuration, error: error)
-    }
-
-    private func installEndObserver(for item: AVPlayerItem) {
-        let completedEpisode = episode
-        endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime,
-            object: item,
-            queue: .main
-        ) { _ in
-            Task { @MainActor in
-                guard isPlayerVisible, player?.currentItem === item else { return }
-                progressStore.clear(episodeID: completedEpisode.id)
-                library.completePlayback(of: completedEpisode, anime: anime, episodes: episodesForWatchStatus)
+            case .ended:
+                progressStore.clear(episodeID: episode.id)
+                library.completePlayback(of: episode, anime: anime, episodes: episodesForWatchStatus)
                 if watchPlanBoundary != nil, immediateNextEpisode == nil { isFullscreen = false }
                 withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { showingUpNext = true }
+                updateDisplaySleep()
             }
+        }
+        session.onTime = { [weak session] position in
+            guard let session, player === session, requestIsCurrent(requestID) else { return }
+            tracks.update(at: position, size: session.presentationSize)
+            if session.duration > 0, assetDuration != session.duration { assetDuration = session.duration }
+            if buffering != session.isBuffering { buffering = session.isBuffering }
+            guard !showingUpNext, abs(position - lastSavedPosition) >= 3 else { return }
+            lastSavedPosition = position
+            preloadNextEpisodeIfNeeded(position: position, duration: session.duration)
+            savePlaybackProgress(position: position, duration: session.duration)
+        }
+        session.onBuffering = { [weak session] in
+            guard player === session else { return }
+            buffering = session?.isBuffering == true
+            if buffering { reportPCPlaybackEvent("stall") }
         }
     }
 
-    private func installProgressObserver(on player: AVPlayer) {
-        let observedEpisode = episode
-        timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 3, preferredTimescale: 600),
-            queue: .main
-        ) { time in
-            let duration = player.currentItem?.duration.seconds ?? 0
-            let position = time.seconds
-            Task { @MainActor in
-                guard isPlayerVisible, self.player === player, !showingUpNext else { return }
-                preloadNextEpisodeIfNeeded(position: position, duration: duration)
-                progressStore.save(episodeID: observedEpisode.id, position: position, duration: duration)
-                library.recordPlayback(of: observedEpisode, anime: anime, episodes: episodesForWatchStatus, position: position, duration: duration)
-            }
-        }
+    private func reportPCPlaybackEvent(_ kind: String) {
+        guard usesHomePC, let player else { return }
+        homePCSession?.reportPlaybackEvent(kind, position: player.position, duration: player.duration, error: nil)
+    }
+
+    private func savePlaybackProgress(position: Double, duration: Double) {
+        progressStore.save(episodeID: episode.id, position: position, duration: duration)
+        library.recordPlayback(of: episode, anime: anime, episodes: episodesForWatchStatus, position: position, duration: duration)
     }
 
     private func enterFullscreen() {
@@ -1540,7 +1394,7 @@ struct PlayerSheet: View {
     }
 
     private func preloadNextEpisodeIfNeeded(position: Double, duration: Double) {
-        guard usesHomePC, player?.timeControlStatus == .playing,
+        guard usesHomePC, player?.isPlaying == true,
               NextEpisodeTiming.isNearEnd(position: position, duration: duration, leadTime: 120),
               let candidate = nextEpisode, !candidate.isFiller,
               nextPreloadEpisodeID != candidate.id, let session = homePCSession else { return }
@@ -1567,29 +1421,18 @@ struct PlayerSheet: View {
         nextPreloadEpisodeID = nil
         homePCSession?.stop(preservePreload: preservePreload)
         homePCSession = nil
-        playbackStatusObserver = nil
-        pcItemStatusObserver = nil
         displaySleep.update(isPlaybackActive: false, isAppActive: false)
         if let player {
-            let duration = player.currentItem?.duration.seconds ?? 0
-            let position = player.currentTime().seconds
-            if !showingUpNext {
-                progressStore.save(episodeID: episode.id, position: position, duration: duration)
-                library.recordPlayback(of: episode, anime: anime, episodes: episodesForWatchStatus, position: position, duration: duration)
-            }
-            if let timeObserver { player.removeTimeObserver(timeObserver) }
-            player.pause()
-            player.replaceCurrentItem(with: nil)
+            if playbackReady && !showingUpNext { savePlaybackProgress(position: player.position, duration: player.duration) }
+            player.close()
         }
-        self.timeObserver = nil
-        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
-        self.stallObserver = nil
-        if let itemFailureObserver { NotificationCenter.default.removeObserver(itemFailureObserver) }
-        self.itemFailureObserver = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        self.endObserver = nil
-        self.player = nil
-        matroskaPlayback = nil
+        player = nil
+        if let convertedDownloadURL {
+            try? FileManager.default.removeItem(at: convertedDownloadURL)
+            self.convertedDownloadURL = nil
+        }
+        playbackReady = false
+        buffering = false
         if deactivateAudio {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
@@ -1597,7 +1440,7 @@ struct PlayerSheet: View {
 
     private func updateDisplaySleep() {
         displaySleep.update(
-            isPlaybackActive: isPlayerVisible && ((usesHomePC && player == nil && error == nil) || (player != nil && player?.timeControlStatus != .paused)),
+            isPlaybackActive: isPlayerVisible && ((usesHomePC && player == nil && error == nil) || (player?.isPlaying == true)),
             isAppActive: UIApplication.shared.applicationState == .active
         )
     }
@@ -1632,15 +1475,14 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     @ObservedObject var tracks: PlaybackTracks
     @Binding var inspectorTab: PlaybackPanelTab?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var player: AVPlayer?
-    @Binding var modeRawValue: String
-    @ObservedObject var benchmark: Anime4KBenchmarkController
-    let pictureInPicture: PlaybackPictureInPicture
+    @Binding var player: PlaybackSession?
+    @Binding var playbackReady: Bool
+    @Binding var buffering: Bool
+    var hasSources: Bool
     @Binding var isHomePC: Bool
-    let isEnhancedCopy: Bool
     let continueOriginal: () -> Void
     let settingsMenu: SettingsMenu
-    let panel: (AVPlayer, PlaybackPanelTab) -> AnyView
+    let panel: () -> AnyView
     @Binding var introSkip: IntroSkipInterval?
     @Binding var outroSkip: IntroSkipInterval?
     @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
@@ -1650,7 +1492,6 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     let episodes: [Episode]
     let isGuidedPlan: Bool
     @Binding var episode: Episode
-    @Binding var assetDuration: Double
     @Binding var nextEpisodeLeadTime: Int
     @Binding var isEpisodeComplete: Bool
     let playNext: () -> Void
@@ -1672,121 +1513,103 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
 
     var body: some View {
         Group {
-          if let player, inspectorTab != nil {
-            PlaybackWorkspace(player: player, tracks: tracks, mode: mode, pictureInPicture: pictureInPicture,
-                selection: $inspectorTab, onReplay: { isEpisodeComplete = false }, inspector: { panel(player, $0) }) { EmptyView() }
-          } else {
-            ZStack(alignment: .bottom) {
-            Color.black.ignoresSafeArea()
-            if let player, !benchmark.isRunning {
-                PlaybackSurface(player: player, mode: mode, pictureInPicture: pictureInPicture)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .overlay {
-                    SubtitleOverlay(tracks: tracks, controlsVisible: controlsAreVisible,
-                                    extraControlsClearance: showSubtitleQuickControls ? 54 : 0)
-                }
-            }
-            if !benchmark.isRunning && benchmark.report == nil {
-                GeometryReader { geometry in
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { toggleControls() }
-                        .gesture(playbackGesture(size: geometry.size))
-                        .onChange(of: PlayerGestureZone.allowsLevelAdjustment(in: geometry.size)) { _, allowed in
-                            if !allowed {
-                                startingLevel = nil
-                                levelHideTask?.cancel()
-                                level = nil
+            if inspectorTab != nil {
+                PlaybackWorkspace(player: player, tracks: tracks, selection: $inspectorTab,
+                    onReplay: { isEpisodeComplete = false }, inspector: { _ in panel() }) { EmptyView() }
+            } else {
+                ZStack(alignment: .bottom) {
+                    PlaybackSurface(player: player)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .overlay {
+                            SubtitleOverlay(tracks: tracks, controlsVisible: controlsAreVisible,
+                                            extraControlsClearance: showSubtitleQuickControls ? 54 : 0)
+                        }
+
+                    GeometryReader { geometry in
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { if playbackReady { toggleControls() } }
+                            .gesture(playbackGesture(size: geometry.size))
+                            .onChange(of: PlayerGestureZone.allowsLevelAdjustment(in: geometry.size)) { _, allowed in
+                                if !allowed {
+                                    startingLevel = nil
+                                    levelHideTask?.cancel()
+                                    level = nil
+                                }
+                            }
+                    }
+
+                    if !playbackReady {
+                        VStack(spacing: 12) {
+                            if let error {
+                                Text(error).multilineTextAlignment(.center)
+                                Button("Try Again", action: retry).frame(minHeight: 44)
+                                if isHomePC { Button("Continue original video", action: continueOriginal).frame(minHeight: 44) }
+                            } else {
+                                ProgressView("Opening selected source…")
                             }
                         }
-                }
-                if let player {
+                        .padding(12)
+                        .offset(y: -70)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if buffering {
+                        ProgressView().tint(.white).accessibilityLabel("Buffering video")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+
                     PlaybackControls(
-                        player: player,
-                        assetDuration: assetDuration,
-                        areVisible: controlsAreVisible,
-                        onInteraction: scheduleControlFade,
-                        isFullscreen: true,
-                        toggleFullscreen: { isPresented = false },
-                        onOpenPanel: { inspectorTab = $0 },
-                        showsTransport: !showSubtitleQuickControls
+                        player: player, hasSources: hasSources, areVisible: controlsAreVisible,
+                        onInteraction: scheduleControlFade, isFullscreen: true, toggleFullscreen: { isPresented = false },
+                        onOpenPanel: { inspectorTab = $0 }, showsTransport: !showSubtitleQuickControls
                     ) {
-                        if showSubtitleQuickControls && controlsAreVisible {
-                            FullscreenSubtitleAdjustments(tracks: tracks) {
-                                showSubtitleQuickControls = false
-                                scheduleControlFade()
-                            }
-                        } else {
-                            HStack(alignment: .bottom, spacing: 16) {
-                                if controlsAreVisible, tracks.selectedSubtitle != "off" {
-                                    Button {
-                                        showSubtitleQuickControls = true
-                                        controlHideTask?.cancel()
-                                    } label: {
-                                        Label("Subtitle adjustments", systemImage: "captions.bubble")
-                                            .font(.caption.weight(.semibold))
-                                            .padding(.horizontal, 12)
-                                            .frame(minHeight: 44)
-                                            .background(CloudTheme.ink.opacity(0.9), in: Capsule())
-                                            .contentShape(Capsule())
+                        if playbackReady, let player {
+                            if showSubtitleQuickControls && controlsAreVisible {
+                                FullscreenSubtitleAdjustments(tracks: tracks) {
+                                    showSubtitleQuickControls = false
+                                    scheduleControlFade()
+                                }
+                            } else {
+                                HStack(alignment: .bottom, spacing: 16) {
+                                    if controlsAreVisible, tracks.selectedSubtitle != "off" {
+                                        Button {
+                                            showSubtitleQuickControls = true
+                                            controlHideTask?.cancel()
+                                        } label: {
+                                            Label("Subtitle adjustments", systemImage: "captions.bubble")
+                                                .font(.caption.weight(.semibold))
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 44)
+                                                .background(CloudTheme.ink.opacity(0.9), in: Capsule())
+                                                .contentShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
-                                }
-                                if introSkipEnabled, let introSkip {
-                                    IntroSkipButton(player: player, interval: introSkip)
-                                }
-                                Spacer(minLength: 16)
-                                if let nextEpisode = episodes.nextEpisode(after: episode) {
-                                    NextEpisodeButton(
-                                        player: player,
-                                        episode: nextEpisode,
-                                        preferredEpisode: episodes.nextEpisode(after: episode, skippingFillers: !isGuidedPlan && skipFillerEpisodes),
-                                        alternateEpisode: isGuidedPlan ? nil : episodes.nextEpisode(after: episode, skippingFillers: !skipFillerEpisodes),
-                                        skippingFillers: !isGuidedPlan && skipFillerEpisodes,
-                                        playAlternate: playAlternate,
-                                        assetDuration: assetDuration,
-                                        leadTime: nextEpisodeLeadTime,
-                                        outro: outroSkip,
-                                        isEpisodeComplete: isEpisodeComplete,
-                                        action: playNext
-                                    )
-                                }
-                            }.frame(maxWidth: .infinity)
+                                    if introSkipEnabled, let introSkip {
+                                        IntroSkipButton(player: player, interval: introSkip)
+                                    }
+                                    Spacer(minLength: 16)
+                                    if let nextEpisode = episodes.nextEpisode(after: episode) {
+                                        NextEpisodeButton(
+                                            player: player, episode: nextEpisode,
+                                            preferredEpisode: episodes.nextEpisode(after: episode, skippingFillers: !isGuidedPlan && skipFillerEpisodes),
+                                            alternateEpisode: isGuidedPlan ? nil : episodes.nextEpisode(after: episode, skippingFillers: !skipFillerEpisodes),
+                                            skippingFillers: !isGuidedPlan && skipFillerEpisodes,
+                                            playAlternate: playAlternate, leadTime: nextEpisodeLeadTime, outro: outroSkip,
+                                            isEpisodeComplete: isEpisodeComplete, action: playNext
+                                        )
+                                    }
+                                }.frame(maxWidth: .infinity)
+                            }
                         }
                     }
-                    .id(ObjectIdentifier(player))
                     if let level {
                         levelIndicator(level, control: levelControl)
                     } else if let hardwareVolume {
                         levelIndicator(hardwareVolume, control: .volume)
                     }
-                } else {
-                    VStack(spacing: 16) {
-                        if let error {
-                            Text(error).multilineTextAlignment(.center)
-                            Button("Try Again", action: retry)
-                                .buttonStyle(.borderedProminent)
-                            if isHomePC {
-                                Button("Continue original video", action: continueOriginal)
-                                    .buttonStyle(.bordered)
-                            }
-                        } else {
-                            ProgressView("Loading episode…")
-                        }
-                        Button("Exit Full Screen") { isPresented = false }
-                            .buttonStyle(.bordered)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            Anime4KBenchmarkOverlay(
-                controller: benchmark,
-                applyMode: selectMode
-            )
-            }
-          }
         }
         .background {
             // Keep the system volume slider attached while gestures drive it.
@@ -1797,7 +1620,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                 .accessibilityHidden(true)
         }
         .overlay(alignment: .top) {
-            if let player, controlsAreVisible, inspectorTab == nil, !benchmark.isRunning, benchmark.report == nil {
+            if controlsAreVisible, inspectorTab == nil {
                 HStack {
                     VStack(spacing: 3) {
                         Text(animeName).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -1808,8 +1631,8 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                     .shadow(color: .black, radius: 4)
 
                     HStack(spacing: 6) {
-                        PlaybackOutputControls(pictureInPicture: pictureInPicture, isEnhanced: mode.preset != nil, allowsAirPlay: !isHomePC)
                         settingsMenu
+                            .disabled(!playbackReady)
                             .simultaneousGesture(TapGesture().onEnded { controlHideTask?.cancel() })
                         Button { isPresented = false } label: {
                             Image(systemName: "arrow.down.right.and.arrow.up.left")
@@ -1833,6 +1656,13 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
             controlHideTask?.cancel()
             if value == nil { controlsAreVisible = true; scheduleControlFade() }
         }
+        .onChange(of: playbackReady) { _, ready in
+            if !ready {
+                controlHideTask?.cancel()
+                controlsAreVisible = true
+                showSubtitleQuickControls = false
+            }
+        }
         .onChange(of: isEpisodeComplete) { _, complete in
             if complete {
                 controlHideTask?.cancel()
@@ -1841,7 +1671,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
         }
         .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume).dropFirst().receive(on: RunLoop.main)) { volume in
             guard startingLevel == nil, Date().timeIntervalSince(lastVolumeGestureAt) > 0.3,
-                  player != nil, !benchmark.isRunning, benchmark.report == nil else { return }
+                  playbackReady else { return }
             hardwareVolumeHideTask?.cancel()
             hardwareVolume = Double(volume)
             hardwareVolumeHideTask = Task { @MainActor in
@@ -1865,14 +1695,6 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
         }
     }
 
-    private var mode: Anime4KPlaybackMode {
-        isHomePC || isEnhancedCopy ? .off : (Anime4KPlaybackMode(rawValue: modeRawValue) ?? .off)
-    }
-
-    private func selectMode(_ mode: Anime4KPlaybackMode) {
-        modeRawValue = mode.rawValue
-    }
-
     private func toggleControls() {
         if controlsAreVisible {
             hideControls()
@@ -1890,10 +1712,10 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
 
     private func scheduleControlFade(whileScrubbing: Bool = false) {
         controlHideTask?.cancel()
-        guard controlsAreVisible, !whileScrubbing, !showSubtitleQuickControls, player?.timeControlStatus == .playing else { return }
+        guard controlsAreVisible, !whileScrubbing, !showSubtitleQuickControls, player?.isPlaying == true else { return }
         controlHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, player?.timeControlStatus == .playing else { return }
+            guard !Task.isCancelled, player?.isPlaying == true else { return }
             controlsAreVisible = false
         }
     }
@@ -1993,67 +1815,21 @@ private enum IntroSkipPreparation: Equatable {
 }
 
 private struct IntroSkipButton: View {
-    let player: AVPlayer
+    @ObservedObject var player: PlaybackSession
     let interval: IntroSkipInterval
-    @State private var position = 0.0
-    @State private var seekID: UUID?
-    @State private var observer: Any?
 
     var body: some View {
-        ZStack {
-            Color.clear.frame(width: 0, height: 0).allowsHitTesting(false)
-            if interval.contains(position) {
-                Button(action: seekPastIntro) {
-                    HStack(spacing: 8) {
-                        Group {
-                            if seekID != nil { ProgressView().tint(.black) }
-                            else { Image(systemName: "forward.end.fill") }
-                        }.frame(width: 18)
-                        Text("Skip intro")
-                    }
+        if interval.contains(player.position) {
+            Button { player.seek(to: interval.end) } label: {
+                Label("Skip intro", systemImage: "forward.end.fill")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16).frame(minHeight: 44)
                     .background(CloudTheme.cyan, in: Capsule())
                     .foregroundStyle(.black)
-                }
-                .buttonStyle(.plain)
-                .disabled(seekID != nil)
-                .accessibilityIdentifier("intro-skip")
-                .accessibilityLabel(seekID == nil ? "Skip intro" : "Skipping intro")
-                .accessibilityHint("Jump past the opening")
             }
-        }
-        .onAppear {
-            position = player.currentTime().seconds
-            observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { time in
-                Task { @MainActor in position = time.seconds }
-            }
-        }
-        .onDisappear {
-            if let observer { player.removeTimeObserver(observer) }
-            observer = nil
-        }
-    }
-
-    private func seekPastIntro() {
-        guard interval.contains(player.currentTime().seconds), seekID == nil, let item = player.currentItem else { return }
-        let shouldPlay = player.timeControlStatus != .paused
-        let requestID = UUID()
-        seekID = requestID
-        Task { @MainActor in
-            // A normal seek uses locally prepared media when available and requests missing sections at playback priority.
-            let timeout = Task { @MainActor in
-                try await Task.sleep(for: .seconds(12))
-                guard seekID == requestID else { return }
-                seekID = nil
-                if player.currentItem === item { item.cancelPendingSeeks() }
-            }
-            let finished = await player.seek(to: CMTime(seconds: interval.end, preferredTimescale: 600),
-                toleranceBefore: .zero, toleranceAfter: .zero)
-            timeout.cancel()
-            guard seekID == requestID else { return }
-            seekID = nil
-            if finished, player.currentItem === item, shouldPlay { player.play() }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("intro-skip")
+            .accessibilityHint("Jump past the opening")
         }
     }
 }
@@ -2224,19 +2000,19 @@ final class EpisodeAdvanceControl: UIControl {
 }
 
 private struct NextEpisodeButton: View {
-    let player: AVPlayer
+    @ObservedObject var player: PlaybackSession
     let episode: Episode
     let preferredEpisode: Episode?
     let alternateEpisode: Episode?
     let skippingFillers: Bool
     let playAlternate: () -> Void
-    let assetDuration: Double
     let leadTime: Int
     let outro: IntroSkipInterval?
     let isEpisodeComplete: Bool
     let action: () -> Void
-    @State private var isNearEnd = false
-    @State private var timeObserver: Any?
+    private var isNearEnd: Bool {
+        NextEpisodeTiming.isNearEnd(position: player.position, duration: player.duration, leadTime: leadTime, outro: outro)
+    }
 
     var body: some View {
         ZStack {
@@ -2250,33 +2026,6 @@ private struct NextEpisodeButton: View {
                 )
             }
         }
-        .onAppear {
-            guard timeObserver == nil else { return }
-            updateVisibility(at: player.currentTime().seconds)
-            timeObserver = player.addPeriodicTimeObserver(
-                forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
-                queue: .main
-            ) { time in
-                updateVisibility(at: time.seconds)
-            }
-        }
-        .onDisappear {
-            if let timeObserver { player.removeTimeObserver(timeObserver) }
-            timeObserver = nil
-        }
-        .onChange(of: leadTime) { _, _ in
-            updateVisibility(at: player.currentTime().seconds)
-        }
-        .onChange(of: outro) { _, _ in
-            updateVisibility(at: player.currentTime().seconds)
-        }
-    }
-
-    private func updateVisibility(at position: Double) {
-        let itemDuration = player.currentItem?.duration.seconds ?? 0
-        let duration = itemDuration.isFinite && itemDuration > 0 ? itemDuration : assetDuration
-        let shouldShow = NextEpisodeTiming.isNearEnd(position: position, duration: duration, leadTime: leadTime, outro: outro)
-        if isNearEnd != shouldShow { isNearEnd = shouldShow }
     }
 }
 
@@ -2425,13 +2174,7 @@ enum PlaybackOrientation {
     }
 }
 
-private enum PlaybackPresentationError: LocalizedError {
-    case notPlayable
 
-    var errorDescription: String? {
-        "The episode source exists, but iOS cannot play its current media format or the server rejected the stream."
-    }
-}
 
 private struct EpisodeTypeBadge: View {
     let episode: Episode

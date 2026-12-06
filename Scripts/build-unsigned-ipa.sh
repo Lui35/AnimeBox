@@ -34,6 +34,9 @@ fi
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
   XCODEBUILD_ARGUMENTS+=("CURRENT_PROJECT_VERSION=${BUILD_NUMBER}")
 fi
+if [[ -n "${ANIMEBOX_SWIFT_PACKAGES_DIR:-}" ]]; then
+  XCODEBUILD_ARGUMENTS+=(-clonedSourcePackagesDirPath "${ANIMEBOX_SWIFT_PACKAGES_DIR}")
+fi
 
 xcodebuild "${XCODEBUILD_ARGUMENTS[@]}" clean build
 

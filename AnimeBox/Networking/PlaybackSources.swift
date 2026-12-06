@@ -84,16 +84,9 @@ struct StreamCandidate: Identifiable, Hashable, Sendable {
     }
     var isMatroska: Bool { ["mkv", "webm"].contains(url.pathExtension.lowercased()) || ["mkv", "webm"].contains((filename as NSString?)?.pathExtension.lowercased() ?? "") }
     var isPCCompatible: Bool { headers.isEmpty && (isMatroska || ["mp4", "m4v"].contains(url.pathExtension.lowercased())) }
-    var compatibilityRank: Int {
-        let extensions = [url.pathExtension, (filename as NSString?)?.pathExtension ?? ""].map { $0.lowercased() }
-        if extensions.contains(where: { ["mp4", "m4v", "m3u8", "mov"].contains($0) }) { return 0 }
-        // A URL with no media extension can point to a pack or a provider's status clip.
-        if !isMatroska { return 3 }
-        let hint = (title + " " + (filename ?? "")).lowercased()
-        if ["aac", "eac3", "ac3", "ddp"].contains(where: hint.contains) {
-            return ["x264", "h.264", "h264", "h 264", "avc"].contains(where: hint.contains) ? 1 : 2
-        }
-        return hint.contains("opus") || hint.contains("flac") ? 4 : 3
+    var hasMediaExtension: Bool {
+        let extensions = [url.pathExtension, (filename as NSString?)?.pathExtension ?? ""]
+        return extensions.contains { ["mp4", "m4v", "m3u8", "mov", "mkv", "webm", "avi", "ts"].contains($0.lowercased()) }
     }
 }
 
@@ -175,7 +168,7 @@ struct AIOStreamsClient {
         func rank(_ source: StreamCandidate) -> Int {
             let metadata = source.title + " " + (source.filename ?? "")
             let languageRank = TrackLanguage.matches(nil, name: metadata, preferred: preferred) ? 0 : 1
-            return (source.compatibilityRank <= 2 ? languageRank * 10 : 30) + source.compatibilityRank
+            return (source.hasMediaExtension ? 0 : 2) + languageRank
         }
         return streams.enumerated().sorted { rank($0.element) == rank($1.element) ? $0.offset < $1.offset : rank($0.element) < rank($1.element) }.map(\.element)
     }

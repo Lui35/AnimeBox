@@ -15,14 +15,14 @@ jobs:
   test:
     runs-on: macos-26
     timeout-minutes: 40
+    env:
+      ANIMEBOX_SWIFT_PACKAGES_DIR: ${{ github.workspace }}/Build/SwiftPackages
     steps:
       - uses: actions/checkout@v7
       - name: Prepare tools
         run: |
           brew install xcodegen ffmpeg
-          ThirdParty/gm-player/Scripts/build-ffmpeg.sh ios ios-sim
           xcodegen generate
-          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
           python3 -m venv /tmp/animebox-tests
           /tmp/animebox-tests/bin/pip install -r Companion/requirements.txt
       - name: Check release feed and companion
@@ -36,11 +36,10 @@ jobs:
           echo "IPHONE_SIMULATOR_ID=$simulator_id" >> "$GITHUB_ENV"
       - name: iPhone regression tests
         if: ${{ github.event.inputs.player_ui_only != 'true' }}
-        run: xcodebuild test -jobs 2 -parallel-testing-enabled NO -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$IPHONE_SIMULATOR_ID" -derivedDataPath Build/CI -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO
+        run: xcodebuild test -jobs 2 -parallel-testing-enabled NO -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$IPHONE_SIMULATOR_ID" -derivedDataPath Build/CI -clonedSourcePackagesDirPath "$ANIMEBOX_SWIFT_PACKAGES_DIR" -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO
       - name: iPhone player controls
         env:
           PLAYBACK_FIXTURE_PYTHON: /tmp/animebox-tests/bin/python
-          PLAYBACK_UI_TEST: PlaybackUITests/PlaybackUITests/testSubtitleResultsTimingAndVideoPanel
           PLAYBACK_UI_ARTIFACTS_DIR: ${{ github.workspace }}/Build/UI/player
         run: Scripts/test-playback-ui.sh "$IPHONE_SIMULATOR_ID"
       - name: iPhone Add-ons and library interface

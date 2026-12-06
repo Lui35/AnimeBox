@@ -79,10 +79,10 @@ final class AniListLibraryTests: XCTestCase {
         XCTAssertEqual(labels.names, ["Weekend"])
     }
 
-    func testPlaybackSourceRankingPrefersCompatibleAudioWithoutDiscardingChoices() throws {
+    func testPlaybackSourceRankingPreservesAddonOrderAcrossSupportedCodecs() throws {
         let json = #"{"streams":[{"url":"https://example.org/a.mkv","title":"Opus"},{"url":"https://example.org/b","behaviorHints":{"filename":"release.AAC.mkv"}},{"url":"https://example.org/c.mp4"}]}"#
         let rows = try AIOStreamsClient.decode(Data(json.utf8))
-        XCTAssertEqual(rows.map { $0.url.lastPathComponent }, ["c.mp4", "b", "a.mkv"])
+        XCTAssertEqual(rows.map { $0.url.lastPathComponent }, ["a.mkv", "b", "c.mp4"])
         XCTAssertTrue(rows[1].isMatroska); XCTAssertTrue(rows[1].isPCCompatible)
     }
 }

@@ -1,15 +1,14 @@
 # AnimeBox
 
-A separate native iPhone/iPad anime app built from Anime Cloud’s SwiftUI interface and integrated player. Anime Cloud is a read-only reference; this repository contains its own source copy, local Anime4K package, data and release tooling.
+A separate native iPhone/iPad anime app built from Anime Cloud’s SwiftUI interface and integrated player. Anime Cloud is a read-only reference; this repository contains its own SwiftUI app, data and release tooling.
 
 [Feature-transfer plan](docs/FEATURE_TRANSFER_PLAN.md) · [Interface baseline](docs/INTERFACE_BASELINE.md) · [Validation and limits](docs/VALIDATION.md)
 
 ## Run
 
-Requires Apple Silicon, Xcode 26 with the Metal toolchain and XcodeGen. iOS/iPadOS 17 or later.
+Requires Apple Silicon, Xcode 26 and XcodeGen. iOS/iPadOS 17 or later.
 
 ```sh
-ThirdParty/gm-player/Scripts/build-ffmpeg.sh ios ios-sim
 xcodegen generate
 open AnimeBox.xcodeproj
 ```
@@ -20,11 +19,11 @@ Select your signing team for a physical device. The bundle identifier is `com.al
 
 Open **Settings → Add-ons → AIOStreams**. In your AIOStreams account, enable TorBox and copy the complete configured install link ending in `manifest.json`. Paste that link into AnimeBox and choose **Verify and save**. The private configuration URL is saved in this app’s Keychain. Do not commit it to this repository.
 
-Discovery and series details use AniList without an account. AniList IDs map explicitly to Kitsu/MAL episode identities through ani.zip; verified MAL IDs from AniList provide a fallback. The app resolves fresh direct HTTPS sources through the configured addon. The player’s **… → Playback source** menu lets you choose another release. No torrent engine or legacy Anime Cloud backend is used.
+Discovery and series details use AniList without an account. AniList IDs map explicitly to Kitsu/MAL episode identities through ani.zip; verified MAL IDs from AniList provide a fallback. The app resolves fresh direct HTTPS sources through the configured addon. Choose a release in the player’s **Sources** panel. The player opens that release directly and leaves the source list available if the link fails.
 
-The integrated player retains fullscreen, seeking, resume, watched tracking, intro/outro timing, PiP, downloads, exports and plan queues. **… → Audio / Subtitles** selects embedded tracks or supported VTT/SRT sidecars. A common subtitle overlay works with the normal and phone Anime4K paths. Sidecars loaded during downloads are saved for offline playback.
+The integrated libmpv player supports fullscreen, seeking, resume, watched tracking, intro/outro timing, direct-file downloads, exports and plan queues. Use **Audio** and **Subtitles** to select tracks. Sidecars loaded during downloads are saved for offline playback.
 
-AVPlayer requires compatible audio/video codecs. MKV files with H.264/HEVC and AAC/Dolby audio are repackaged on demand into local HLS; video is copied without quality loss. Embedded ASS/SRT text becomes WebVTT and uses the shared subtitle overlay. Opus/FLAC-only releases need another release or Home PC audio conversion. Image subtitles and arbitrary ASS fonts/layout are not supported. Sources requiring custom HTTP headers should be proxied in AIOStreams. Subtitle overlays do not appear in system PiP or on an external AirPlay screen.
+libmpv opens containers such as MKV and MP4 directly, including releases with H.264 or HEVC video and TrueHD, Opus, AAC or Dolby audio. Online/saved SRT and WebVTT use AnimeBox’s timed text. Embedded subtitles use libass or mpv’s native subtitle renderer. The phone Anime4K renderer, system PiP and AirPlay video output are retired in v0.6.0. Home PC enhancement continues to play through the same libmpv player.
 
 ## Tracking, shelf and catch-up
 
@@ -68,9 +67,7 @@ python3 Scripts/generate-source.py Build/Unsigned/AnimeBox-unsigned.ipa \
 
 **Store source:** [Add AnimeBox to your store](https://github.com/Lui35/AnimeBox/releases/latest/download/source.json). Copy this source URL into LiveContainer, AltStore or SideStore’s source list: `https://github.com/Lui35/AnimeBox/releases/latest/download/source.json`. Publishing a `vX.Y.Z` tag triggers the release workflow. An unsigned IPA requires LiveContainer or another compatible signing/install tool.
 
-The vendored Anime4K package retains its [license](ThirdParty/anime4k-metal/LICENSE) and [third-party notices](ThirdParty/anime4k-metal/THIRD-PARTY.md).
-
-The Matroska engine uses [GMPlayerKit](ThirdParty/gm-player/UPSTREAM.md) (MIT) and a checksum-pinned LGPL FFmpeg build. See [build/relink details](ThirdParty/gm-player/FFMPEG-LINKING.md). Private test configuration belongs only in ignored `.env`; it is never included in app builds.
+Playback uses [MPVKit 1.1.0-n9.0.2](https://github.com/mpvkit/MPVKit/releases/tag/1.1.0-n9.0.2). See [source and rebuild details](docs/MPV_PLAYBACK.md). Private test configuration belongs only in ignored `.env`. The release build has no account configuration.
 
 ## Browsing and language preferences (v0.2.1)
 
@@ -82,12 +79,12 @@ Settings → Add-ons opens one manager for AIOStreams, official OpenSubtitles v3
 
 ## Player controls and subtitle sync
 
-The player dock opens **Subtitles**, **Audio**, **Sources** and **Video** inspectors while keeping the playing video visible above the controls in portrait and beside them in landscape. Switch subtitle files without closing the browser, replay ten seconds, or enable automatic five-second replay when changing a file. The chosen subtitle is remembered for that episode and release. Browse all available online subtitle languages/releases, filter the results, see matching evidence and choose any result. Source names and filenames provide context. Explicit conflicting episode labels are excluded, and verified IMDb episode numbering is preferred where supported. Video controls include speed, fit/fill and phone/PC enhancement; the advanced menu retains benchmark, output, intro/outro and download controls.
+The player dock opens **Subtitles**, **Audio**, **Sources** and **Video** inspectors while keeping the playing video visible above the controls in portrait and beside them in landscape. Switch subtitle files without closing the browser, replay ten seconds, or enable automatic five-second replay when changing a file. The chosen subtitle is remembered for that episode and release. Browse all available online subtitle languages/releases, filter the results, see matching evidence and choose any result. Source names and filenames provide context. Explicit conflicting episode labels are excluded, and verified IMDb episode numbering is preferred where supported. Video controls include speed, fit/fill and Home PC enhancement. Intro/outro and enhanced download settings are in the advanced menu.
 
-**Subtitle sync and appearance** offers text size, alignment, video-relative vertical position and Top/Middle/Bottom presets with a live preview shared by normal, Anime4K and PC playback.
+**Subtitle sync and appearance** offers text size, alignment, video-relative vertical position and Top/Middle/Bottom presets with a live preview on both direct and Home PC playback.
 
 When the source omits a video hash, AnimeBox attempts bounded first/last 64 KiB reads for the standard OpenSubtitles checksum. Unsupported byte ranges fall back to episode/release hints. Provider hash matches and exact normalized release names rank before unverified results. Labels describe the evidence, not a timing guarantee.
 
-For online/saved text subtitles, **Earlier/Later** adjusts delay in quarter-second steps. **Sync to dialogue** pauses at the current frame so you can choose the corresponding line. Later, **Correct drift** adds a second point at least a minute further on. Corrections are saved per episode, video release and subtitle and used by the shared normal/Anime4K/PC overlay. Original cues remain intact; embedded captions keep their source timing. Uniform drift can be corrected, but subtitles with different scene cuts may require another release. Full automatic reference-timeline retiming is not included. See the [Nuvio comparison and implementation plan](docs/PLAYER_SUBTITLE_PLAN.md).
+**Earlier/Later** adjusts delay in quarter-second steps for embedded and online/saved subtitles. For online/saved text, **Sync to dialogue** pauses at the current frame so you can choose the corresponding line. Later, **Correct drift** adds a second point at least a minute further on. Corrections are saved per episode, video release and subtitle and applied during playback. Original cues remain intact. Uniform drift can be corrected, but subtitles with different scene cuts may require another release. Full automatic reference-timeline retiming is not included. See the [Nuvio comparison and implementation plan](docs/PLAYER_SUBTITLE_PLAN.md).
 
 Filler metadata uses the verified MAL identity with Jikan and a source-attributed fallback snapshot for Black Clover, Naruto, Naruto Shippuden, Bleach and One Piece. Pure filler gets a badge; mixed canon/filler stays in the watch order. Unclassified episodes remain unknown. The live guide refreshes in the background so service outages do not delay playback.

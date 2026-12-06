@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 simulator_id=${1:?Provide a simulator UDID}
+package_args=()
+if [[ -n "${ANIMEBOX_SWIFT_PACKAGES_DIR:-}" ]]; then
+    package_args=(-clonedSourcePackagesDirPath "$ANIMEBOX_SWIFT_PACKAGES_DIR")
+fi
 fixture_python=${PLAYBACK_FIXTURE_PYTHON:-python3}
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/animebox-playback-ui.XXXXXX")
 fixture_pid=''
@@ -21,7 +25,7 @@ trap 'exit 143' TERM
 from pathlib import Path
 import shutil,sys
 root=Path(sys.argv[1])
-for name in ['AnimeBox','AnimeBoxTests','ThirdParty','Companion']:
+for name in ['AnimeBox','AnimeBoxTests','Companion']:
     shutil.copytree(name,root/name,ignore=shutil.ignore_patterns('.build','build','.swiftpm','__pycache__','graphify-out'))
 shutil.copyfile('project.yml',root/'project.yml')
 shutil.copyfile('Scripts/PlaybackUI/PlaybackFixture.swift',root/'AnimeBox/PlaybackFixture.swift')
@@ -53,4 +57,4 @@ done
 cd "$test_root"
 xcodegen generate
 printf 'Playback test artifacts: %s\n' "$test_root"
-xcodebuild test -jobs 2 -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$simulator_id" -parallel-testing-enabled NO -derivedDataPath DerivedData -resultBundlePath Playback.xcresult -skipPackagePluginValidation "-only-testing:${PLAYBACK_UI_TEST:-PlaybackUITests}"
+xcodebuild test -jobs 2 -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$simulator_id" -parallel-testing-enabled NO -derivedDataPath DerivedData -resultBundlePath Playback.xcresult -skipPackagePluginValidation "${package_args[@]}" "-only-testing:${PLAYBACK_UI_TEST:-PlaybackUITests}"

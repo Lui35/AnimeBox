@@ -2,12 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 simulator_id=${1:?Provide a simulator UDID}
+package_args=()
+if [[ -n "${ANIMEBOX_SWIFT_PACKAGES_DIR:-}" ]]; then
+    package_args=(-clonedSourcePackagesDirPath "$ANIMEBOX_SWIFT_PACKAGES_DIR")
+fi
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/animebox-interface-ui.XXXXXX")
 python3 - "$test_root" <<'PY'
 from pathlib import Path
 import shutil,sys
 root=Path(sys.argv[1])
-for name in ['AnimeBox','ThirdParty']:
+for name in ['AnimeBox',]:
     shutil.copytree(name,root/name,ignore=shutil.ignore_patterns('.build','build','.swiftpm','__pycache__'))
 shutil.copyfile('project.yml',root/'project.yml')
 shutil.copyfile('Scripts/InterfaceUI/InterfaceFixture.swift',root/'AnimeBox/InterfaceFixture.swift')
@@ -31,4 +35,4 @@ PY
 cd "$test_root"
 xcodegen generate
 printf 'Interface test artifacts: %s\n' "$test_root"
-xcodebuild test -jobs 2 -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$simulator_id" -parallel-testing-enabled NO -derivedDataPath DerivedData -resultBundlePath Interface.xcresult -skipPackagePluginValidation -only-testing:InterfaceUITests
+xcodebuild test -jobs 2 -project AnimeBox.xcodeproj -scheme AnimeBox -destination "platform=iOS Simulator,id=$simulator_id" -parallel-testing-enabled NO -derivedDataPath DerivedData -resultBundlePath Interface.xcresult -skipPackagePluginValidation "${package_args[@]}" -only-testing:InterfaceUITests
