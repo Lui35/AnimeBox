@@ -1659,6 +1659,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     @Binding var error: String?
     let retry: () -> Void
     @State private var controlsAreVisible = true
+    @State private var showSubtitleQuickControls = false
     @State private var controlHideTask: Task<Void, Never>?
     @State private var startingLevel: Double?
     @State private var level: Double?
@@ -1681,7 +1682,10 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                 PlaybackSurface(player: player, mode: mode, pictureInPicture: pictureInPicture)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
-                .overlay { SubtitleOverlay(tracks: tracks, controlsVisible: controlsAreVisible) }
+                .overlay {
+                    SubtitleOverlay(tracks: tracks, controlsVisible: controlsAreVisible,
+                                    extraControlsClearance: showSubtitleQuickControls ? 54 : 0)
+                }
             }
             if !benchmark.isRunning && benchmark.report == nil {
                 GeometryReader { geometry in
@@ -1705,29 +1709,51 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                         onInteraction: scheduleControlFade,
                         isFullscreen: true,
                         toggleFullscreen: { isPresented = false },
-                        onOpenPanel: { inspectorTab = $0 }
+                        onOpenPanel: { inspectorTab = $0 },
+                        showsTransport: !showSubtitleQuickControls
                     ) {
-                        HStack(alignment: .bottom, spacing: 16) {
-                            if introSkipEnabled, let introSkip {
-                                IntroSkipButton(player: player, interval: introSkip)
+                        if showSubtitleQuickControls && controlsAreVisible {
+                            FullscreenSubtitleAdjustments(tracks: tracks) {
+                                showSubtitleQuickControls = false
+                                scheduleControlFade()
                             }
-                            Spacer(minLength: 16)
-                            if let nextEpisode = episodes.nextEpisode(after: episode) {
-                                NextEpisodeButton(
-                                    player: player,
-                                    episode: nextEpisode,
-                                    preferredEpisode: episodes.nextEpisode(after: episode, skippingFillers: !isGuidedPlan && skipFillerEpisodes),
-                                    alternateEpisode: isGuidedPlan ? nil : episodes.nextEpisode(after: episode, skippingFillers: !skipFillerEpisodes),
-                                    skippingFillers: !isGuidedPlan && skipFillerEpisodes,
-                                    playAlternate: playAlternate,
-                                    assetDuration: assetDuration,
-                                    leadTime: nextEpisodeLeadTime,
-                                    outro: outroSkip,
-                                    isEpisodeComplete: isEpisodeComplete,
-                                    action: playNext
-                                )
-                            }
-                        }.frame(maxWidth: .infinity)
+                        } else {
+                            HStack(alignment: .bottom, spacing: 16) {
+                                if controlsAreVisible, tracks.selectedSubtitle != "off" {
+                                    Button {
+                                        showSubtitleQuickControls = true
+                                        controlHideTask?.cancel()
+                                    } label: {
+                                        Label("Subtitle adjustments", systemImage: "captions.bubble")
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 12)
+                                            .frame(minHeight: 44)
+                                            .background(CloudTheme.ink.opacity(0.9), in: Capsule())
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                if introSkipEnabled, let introSkip {
+                                    IntroSkipButton(player: player, interval: introSkip)
+                                }
+                                Spacer(minLength: 16)
+                                if let nextEpisode = episodes.nextEpisode(after: episode) {
+                                    NextEpisodeButton(
+                                        player: player,
+                                        episode: nextEpisode,
+                                        preferredEpisode: episodes.nextEpisode(after: episode, skippingFillers: !isGuidedPlan && skipFillerEpisodes),
+                                        alternateEpisode: isGuidedPlan ? nil : episodes.nextEpisode(after: episode, skippingFillers: !skipFillerEpisodes),
+                                        skippingFillers: !isGuidedPlan && skipFillerEpisodes,
+                                        playAlternate: playAlternate,
+                                        assetDuration: assetDuration,
+                                        leadTime: nextEpisodeLeadTime,
+                                        outro: outroSkip,
+                                        isEpisodeComplete: isEpisodeComplete,
+                                        action: playNext
+                                    )
+                                }
+                            }.frame(maxWidth: .infinity)
+                        }
                     }
                     .id(ObjectIdentifier(player))
                     if let level {
@@ -1803,6 +1829,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
         .sheet(isPresented: $showingPCSetup) { HomePCSetupView() }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsAreVisible)
         .onChange(of: inspectorTab) { _, value in
+            showSubtitleQuickControls = false
             controlHideTask?.cancel()
             if value == nil { controlsAreVisible = true; scheduleControlFade() }
         }
@@ -1856,13 +1883,14 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     }
 
     private func hideControls() {
+        showSubtitleQuickControls = false
         controlHideTask?.cancel()
         controlsAreVisible = false
     }
 
     private func scheduleControlFade(whileScrubbing: Bool = false) {
         controlHideTask?.cancel()
-        guard controlsAreVisible, !whileScrubbing, player?.timeControlStatus == .playing else { return }
+        guard controlsAreVisible, !whileScrubbing, !showSubtitleQuickControls, player?.timeControlStatus == .playing else { return }
         controlHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, player?.timeControlStatus == .playing else { return }

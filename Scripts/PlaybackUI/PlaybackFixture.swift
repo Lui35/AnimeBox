@@ -54,7 +54,11 @@ struct PlaybackFixture: View {
                 ]
                 let subtitleFile = SubtitleCache.location(episode.id)
                 try FileManager.default.createDirectory(at: subtitleFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try JSONEncoder().encode(subtitles).write(to: subtitleFile)
+                if ProcessInfo.processInfo.arguments.contains("--progressive-subtitles-fixture") {
+                    try? FileManager.default.removeItem(at: subtitleFile)
+                } else {
+                    try JSONEncoder().encode(subtitles).write(to: subtitleFile)
+                }
                 let config = URLSessionConfiguration.ephemeral
                 config.protocolClasses = [PlaybackFixtureProtocol.self]
                 let api = CatalogAPI(session: URLSession(configuration: config), manifest: URL(string: "https://fixture.invalid/manifest.json")!)
@@ -77,7 +81,15 @@ final class PlaybackFixtureProtocol: URLProtocol {
     override func startLoading() {
         let text: String
         if ["opensubtitles-v3.strem.io", "opensubtitles.stremio.homes", "subsense.nepiraw.com"].contains(request.url?.host ?? "") {
-            text = request.url?.lastPathComponent == "manifest.json" ? #"{"resources":["subtitles"],"types":["series"],"idPrefixes":["kitsu:"]}"# : #"{"subtitles":[]}"#
+            if request.url?.lastPathComponent == "manifest.json" {
+                text = #"{"resources":["subtitles"],"types":["series"],"idPrefixes":["kitsu:"]}"#
+            } else if request.url?.host == "opensubtitles-v3.strem.io",
+                      ProcessInfo.processInfo.arguments.contains("--progressive-subtitles-fixture") {
+                Thread.sleep(forTimeInterval: 4)
+                text = #"{"subtitles":[{"id":"ar","lang":"ara","name":"Arabic sample","url":"https://example.invalid/ar.srt"},{"id":"en","lang":"eng","name":"English sample","url":"https://example.invalid/en.srt"}]}"#
+            } else {
+                text = #"{"subtitles":[]}"#
+            }
         } else if request.url?.host == "api.ani.zip" {
             text = #"{"mappings":{"anilist_id":16498,"kitsu_id":7442}}"#
         } else if request.url?.host == "fixture.invalid", ProcessInfo.processInfo.arguments.contains("--startup-failure-fixture") {

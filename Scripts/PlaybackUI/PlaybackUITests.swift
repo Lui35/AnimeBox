@@ -31,6 +31,26 @@ final class PlaybackUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Other release"].waitForExistence(timeout: 5))
     }
 
+    @MainActor func testSubtitlePanelExpandsAnInProgressLanguageSearch() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments.append("--progressive-subtitles-fixture")
+        app.launch()
+        let open = app.buttons["Open test episode"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: open)
+        waitForExpectations(timeout: 15)
+        open.tap()
+        let panel = app.buttons["Open subtitles panel"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 15))
+        panel.tap()
+        let refresh = app.buttons["Find online subtitles"]
+        XCTAssertTrue(refresh.exists)
+        let english = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "English sample")).firstMatch
+        XCTAssertTrue(english.waitForExistence(timeout: 20), app.debugDescription)
+    }
+
     @MainActor func testSubtitleResultsTimingAndVideoPanel() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -102,6 +122,19 @@ final class PlaybackUITests: XCTestCase {
         if !app.buttons["Open subtitles panel"].isHittable { app.tap() }
         XCTAssertTrue(app.buttons["Open subtitles panel"].exists)
         capture(app, "AnimeBox landscape player")
+        app.buttons["Subtitle adjustments"].tap()
+        let quickDelay = app.staticTexts["subtitle-delay"]
+        XCTAssertTrue(quickDelay.waitForExistence(timeout: 5))
+        let initialDelay = quickDelay.label
+        app.buttons["Later"].tap()
+        XCTAssertNotEqual(quickDelay.label, initialDelay)
+        app.buttons["Earlier"].tap()
+        XCTAssertEqual(quickDelay.label, initialDelay)
+        let quickPosition = app.sliders["Subtitle vertical position"]
+        XCTAssertTrue(quickPosition.exists)
+        quickPosition.adjust(toNormalizedSliderPosition: 0.5)
+        capture(app, "Fullscreen subtitle adjustments")
+        app.buttons["Close subtitle adjustments"].tap()
         app.buttons["Open subtitles panel"].tap()
         XCTAssertTrue(app.buttons["Close playback panel"].waitForExistence(timeout: 5))
         XCTAssertTrue(preview.exists)

@@ -51,6 +51,7 @@ struct PlaybackPanel: View {
     @State var tab: PlaybackPanelTab
     @State private var subtitleFilter = ""
     @State private var showSubtitleAdjustments = false
+    @State private var requestedOnlineResults = false
     @State private var showEmbedded = false
     @State private var languageFilter = "all"
     @State private var providerFilter = "all"
@@ -124,10 +125,17 @@ struct PlaybackPanel: View {
         .foregroundStyle(.white).background(CloudTheme.ink).tint(CloudTheme.cyan).buttonStyle(.plain)
         .preferredColorScheme(.dark)
         .onAppear { speed = player.defaultRate }
-        .task(id: tab) {
-            if tab == .subtitles, !tracks.hasAllOnlineResults, addonEnabled, !tracks.isFindingSubtitles { findSubtitles() }
+        .task(id: shouldLoadOnlineResults) {
+            guard shouldLoadOnlineResults else { return }
+            requestedOnlineResults = true
+            findSubtitles()
         }
         .onDisappear { finishSync() }
+    }
+
+    private var shouldLoadOnlineResults: Bool {
+        tab == .subtitles && addonEnabled && !requestedOnlineResults &&
+            !tracks.hasAllOnlineResults && !tracks.isFindingSubtitles
     }
 
     @ViewBuilder private var subtitleContent: some View {
@@ -143,6 +151,18 @@ struct PlaybackPanel: View {
             Button("Back to subtitle results") { showSubtitleAdjustments = false }.frame(minHeight: 44)
             subtitleAdjustments
         } else {
+            Button { showEmbedded.toggle() } label: {
+                HStack { Text("In this video · \(tracks.embedded.count + pcSubtitles.count) tracks"); Spacer(); Image(systemName: showEmbedded ? "chevron.up" : "chevron.down") }.font(.subheadline).frame(minHeight: 44)
+            }
+            if showEmbedded {
+                ForEach(Array(tracks.embedded.enumerated()), id: \.offset) { _, value in
+                    choice(value.displayName, detail: "Embedded", selected: tracks.selectedSubtitle == "embedded:" + value.displayName) { tracks.selectEmbedded(value) }
+                }
+                ForEach(pcSubtitles) { value in
+                    choice(value.name, detail: "Home PC", selected: tracks.selectedSubtitle == "pc:\(value.index)") { selectPCSubtitle?(value) }
+                }
+            }
+            Text("Online subtitles").font(.subheadline.weight(.semibold))
             HStack(spacing: 8) {
                 TextField("Filter subtitle results", text: $subtitleFilter).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .accessibilityLabel("Filter subtitle results").focused($filterFocused).submitLabel(.done).onSubmit { filterFocused = false }
@@ -184,17 +204,6 @@ struct PlaybackPanel: View {
                     .font(.footnote).foregroundStyle(CloudTheme.muted)
             }
             if let status = tracks.subtitleStatus { Text(status).font(.footnote).foregroundStyle(CloudTheme.muted) }
-            Button { showEmbedded.toggle() } label: {
-                HStack { Text("In this video · \(tracks.embedded.count + pcSubtitles.count) tracks"); Spacer(); Image(systemName: showEmbedded ? "chevron.up" : "chevron.down") }.font(.subheadline).frame(minHeight: 44)
-            }
-            if showEmbedded {
-                ForEach(Array(tracks.embedded.enumerated()), id: \.offset) { _, value in
-                    choice(value.displayName, detail: "Embedded", selected: tracks.selectedSubtitle == "embedded:" + value.displayName) { tracks.selectEmbedded(value) }
-                }
-                ForEach(pcSubtitles) { value in
-                    choice(value.name, detail: "Home PC", selected: tracks.selectedSubtitle == "pc:\(value.index)") { selectPCSubtitle?(value) }
-                }
-            }
         }
         if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.cyan) }
     }
@@ -202,11 +211,7 @@ struct PlaybackPanel: View {
         if tracks.canAdjustTiming {
             heading("Subtitle sync", detail: tracks.selectedSubtitleName)
             VStack(spacing: 14) {
-                HStack {
-                    Button { tracks.adjustTiming(by: -0.25) } label: { Label("Earlier", systemImage: "minus").frame(maxWidth: .infinity, minHeight: 44) }
-                    Text(String(format: "%+.2f s", tracks.timing.offset)).font(.headline.monospacedDigit()).accessibilityIdentifier("subtitle-delay")
-                    Button { tracks.adjustTiming(by: 0.25) } label: { Label("Later", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 44) }
-                }
+                SubtitleDelayControls(tracks: tracks)
                 Text("Earlier if text appears late. Later if text appears before the dialogue.").font(.caption).foregroundStyle(CloudTheme.muted)
                 HStack {
                     Button("Sync to dialogue") { captureFrame(drift: false) }.frame(minHeight: 44)
@@ -353,5 +358,72 @@ private struct SubtitleLineSyncView: View {
                 }
             }
         }.padding(16).background(CloudTheme.ink).tint(CloudTheme.cyan)
+    }
+}
+
+/// Shared by the subtitle inspector and the fullscreen footer.
+struct SubtitleDelayControls: View {
+    @ObservedObject var tracks: PlaybackTracks
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { tracks.adjustTiming(by: -0.25) } label: {
+                Label("Earlier", systemImage: "minus")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            Text(String(format: "%+.2f s", tracks.timing.offset))
+                .font(.subheadline.monospacedDigit())
+                .accessibilityIdentifier("subtitle-delay")
+            Button { tracks.adjustTiming(by: 0.25) } label: {
+                Label("Later", systemImage: "plus")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+    }
+}
+
+struct FullscreenSubtitleAdjustments: View {
+    @ObservedObject var tracks: PlaybackTracks
+    var close: () -> Void
+    @AppStorage("playback.subtitlePosition") private var position = 0.9
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { timing; positionSlider }
+                VStack(spacing: 0) { timing; positionSlider }
+            }
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Close subtitle adjustments")
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 10)
+        .background(CloudTheme.ink.opacity(0.95), in: RoundedRectangle(cornerRadius: 14))
+        .buttonStyle(.plain)
+        .tint(CloudTheme.cyan)
+    }
+
+    @ViewBuilder private var timing: some View {
+        if tracks.canAdjustTiming {
+            SubtitleDelayControls(tracks: tracks)
+        } else {
+            Text("Delay available for timed text tracks")
+                .font(.caption)
+                .foregroundStyle(CloudTheme.muted)
+        }
+    }
+
+    private var positionSlider: some View {
+        HStack(spacing: 8) {
+            Text("Position")
+            Slider(value: $position, in: 0.05...0.95, step: 0.01)
+                .frame(minWidth: 96)
+                .accessibilityLabel("Subtitle vertical position")
+        }
+        .frame(minHeight: 44)
     }
 }

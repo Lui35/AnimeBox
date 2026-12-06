@@ -798,6 +798,7 @@ struct PlaybackControls<NextEpisode: View>: View {
     var onSwipeDown: (() -> Void)?
     var onOpenPanel: ((PlaybackPanelTab) -> Void)? = nil
     var inline = false
+    var showsTransport = true
     @ViewBuilder let nextEpisode: () -> NextEpisode
     @State private var isPlaying = true
     @State private var currentTime = 0.0
@@ -819,7 +820,7 @@ struct PlaybackControls<NextEpisode: View>: View {
                     if areVisible {
                         LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
                             .allowsHitTesting(false)
-                        transport
+                        if showsTransport { transport }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

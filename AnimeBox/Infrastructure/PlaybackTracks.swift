@@ -196,6 +196,7 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         if let index = providerStatuses.firstIndex(where: { $0.id == result.id }) {
             providerStatuses[index].count = result.tracks.count; providerStatuses[index].failed = result.failed
         }
+        guard !result.failed else { return }
         external.removeAll { track in track.providerID == result.id && !result.tracks.contains(where: { $0.url == track.url }) }
         addOnlineSubtitles(result.tracks, isComplete: false)
     }
@@ -390,6 +391,7 @@ struct PlaybackTrackMenus: View {
 struct SubtitleOverlay: View {
     @ObservedObject var tracks: PlaybackTracks
     var controlsVisible = true
+    var extraControlsClearance: CGFloat = 0
     @AppStorage("playback.subtitleSize") private var subtitleSize = 20.0
     @AppStorage("playback.subtitlePosition") private var position = 0.9
     @AppStorage("playback.subtitleAlignment") private var alignment = "center"
@@ -413,7 +415,7 @@ struct SubtitleOverlay: View {
                     .onPreferenceChange(SubtitleHeightKey.self) { textHeight = $0 }
                     .frame(width: rect.width - 24, alignment: alignment == "left" ? .leading : alignment == "right" ? .trailing : .center)
                     .position(x: rect.midX, y: SubtitlePlacement.centerY(fraction: position, rect: rect, textHeight: textHeight,
-                        controlsBottom: controlsVisible ? geometry.size.height - 160 : nil))
+                        controlsBottom: controlsVisible ? geometry.size.height - 160 - extraControlsClearance : nil))
             }
         }.clipped().allowsHitTesting(false).accessibilityHidden(true)
     }

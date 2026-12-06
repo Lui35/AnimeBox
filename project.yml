@@ -10,8 +10,8 @@ settings:
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
-    CURRENT_PROJECT_VERSION: 8
-    MARKETING_VERSION: 0.5.1
+    CURRENT_PROJECT_VERSION: 9
+    MARKETING_VERSION: 0.5.2
 packages:
   GMPlayerKit:
     path: ThirdParty/gm-player/Packages/GMPlayerKit
