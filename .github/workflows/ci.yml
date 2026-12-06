@@ -42,3 +42,5 @@ jobs:
           PLAYBACK_FIXTURE_PYTHON: /tmp/animebox-tests/bin/python
           PLAYBACK_UI_TEST: PlaybackUITests/PlaybackUITests/testSubtitleResultsTimingAndVideoPanel
         run: Scripts/test-playback-ui.sh "$IPHONE_SIMULATOR_ID"
+      - name: iPhone Add-ons and library interface
+        run: Scripts/test-interface-ui.sh "$IPHONE_SIMULATOR_ID"

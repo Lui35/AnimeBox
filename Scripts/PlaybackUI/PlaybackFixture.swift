@@ -27,7 +27,11 @@ struct PlaybackFixture: View {
                 defaults.set("off", forKey: "playback.anime4k.mode")
                 defaults.set("ar", forKey: "playback.subtitleLanguage")
                 defaults.set(20.0, forKey: "playback.subtitleSize")
-                defaults.set(70.0, forKey: "playback.subtitleBottom")
+                defaults.set(0.9, forKey: "playback.subtitlePosition")
+                defaults.set("center", forKey: "playback.subtitleAlignment")
+                defaults.set(false, forKey: "playback.subtitleReplayOnChange")
+                defaults.removeObject(forKey: AddonConfiguration.storageKey)
+                defaults.removeObject(forKey: SubtitleTimingStore.selectionKey(episode: episode.id, release: "ui-release"))
                 defaults.set("fit", forKey: "playback.videoFit")
                 for id in ["ui-ar-a", "ui-ar-b"] { defaults.removeObject(forKey: SubtitleTimingStore.key(episode: episode.id, release: "ui-release", subtitle: id)) }
                 let directory = URL.applicationSupportDirectory.appending(path: "EpisodeDownloads")
@@ -69,7 +73,7 @@ final class PlaybackFixtureProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let text: String
-        if request.url?.host == "opensubtitles-v3.strem.io" {
+        if ["opensubtitles-v3.strem.io", "opensubtitles.stremio.homes", "subsense.nepiraw.com"].contains(request.url?.host ?? "") {
             text = request.url?.lastPathComponent == "manifest.json" ? #"{"resources":["subtitles"],"types":["series"],"idPrefixes":["kitsu:"]}"# : #"{"subtitles":[]}"#
         } else if request.url?.host == "api.ani.zip" {
             text = #"{"mappings":{"anilist_id":16498,"kitsu_id":7442}}"#

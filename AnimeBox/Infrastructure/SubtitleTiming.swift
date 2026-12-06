@@ -21,6 +21,15 @@ struct SubtitleTiming: Codable, Equatable {
 }
 
 enum SubtitleTimingStore {
+    static func selectionKey(episode: String, release: String?) -> String {
+        "subtitle.selection." + SHA256.hash(data: try! JSONEncoder().encode([episode, release ?? "local"])).map { String(format: "%02x", $0) }.joined()
+    }
+    static func selected(episode: String, release: String?, defaults: UserDefaults = .standard) -> String? {
+        defaults.string(forKey: selectionKey(episode: episode, release: release))
+    }
+    static func select(_ id: String, episode: String, release: String?, defaults: UserDefaults = .standard) {
+        defaults.set(id, forKey: selectionKey(episode: episode, release: release))
+    }
     static func key(episode: String, release: String?, subtitle: String) -> String {
         let data = try! JSONEncoder().encode([episode, release ?? "local", subtitle])
         return "subtitle.timing." + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()

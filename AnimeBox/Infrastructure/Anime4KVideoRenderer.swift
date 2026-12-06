@@ -796,7 +796,7 @@ struct PlaybackControls<NextEpisode: View>: View {
     let isFullscreen: Bool
     let toggleFullscreen: () -> Void
     var onSwipeDown: (() -> Void)?
-    var panel: ((PlaybackPanelTab) -> AnyView)? = nil
+    var onOpenPanel: ((PlaybackPanelTab) -> Void)? = nil
     @ViewBuilder let nextEpisode: () -> NextEpisode
     @State private var isPlaying = true
     @State private var currentTime = 0.0
@@ -817,7 +817,7 @@ struct PlaybackControls<NextEpisode: View>: View {
                 nextEpisode()
                 if areVisible {
                     timeline
-                    if let panel { PlaybackPanelLauncher(panel: panel, onInteraction: onInteraction) }
+                    if let onOpenPanel { PlaybackPanelLauncher(onSelect: onOpenPanel, onInteraction: onInteraction) }
                 }
             }
             .padding(.horizontal, 12)

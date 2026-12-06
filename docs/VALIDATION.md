@@ -1,5 +1,14 @@
 # Validation — 6 December 2026
 
+## v0.4 add-ons and visible subtitle preview
+
+- Focused dedicated-iPhone run passed 23 tests with one optional live check skipped and no failures. Covers provider failure isolation/progressive delivery, attribution, disabled requests, migration and private configuration separation, verified IMDb preference, real provider field aliases, episode 50 vs 150 conflicts, placement geometry and release-specific remembered selections, plus existing subtitle/browsing checks.
+- Both included new provider manifests validated without requiring further configuration. Public Black Clover episode 50 samples downloaded from SubSense and OpenSubtitles v3+ contained Arabic in SRT and VTT respectively. Raw provider responses and signed subtitle links stay in ignored Build/ProviderProbes. This checks provider access and text compatibility, not sync against a particular video release.
+- Dedicated iPhone player UI flow passed: switch A/B/A/B without dismissing the inspector, replay, delay, inline paused-dialogue alignment, text size and position, speed/fit/fill and fullscreen entry/return. Actual generated video frames and Arabic overlay are visible in the portrait screenshots. Landscape geometry assertions passed; a separate device-orientation screenshot check is being completed.
+- Both dedicated-iPhone interface checks passed: Library/editor, consolidated Add-ons with all four installed providers and independent SubSense/v3+ enable toggles, plus equal-height episode cards/filler/catch-up/search regressions.
+- Full hosted regressions and unsigned preview verification are in progress. [Browser](images/v0.4-subtitle-browser.png) and [placement](images/v0.4-subtitle-placement.png) screenshots use generated video and synthetic captions.
+- v0.3.0 has been published and its public IPA, checksums and store feed verified. This v0.4 work is a separate unpublished preview.
+
 ## v0.3 player and subtitle work
 
 - Ten focused iPhone checks passed on the committed implementation: standard checksum vectors and overflow, bounded range validation, actual two-range request enrichment, subtitle match ranking, explicit episode mapping, delay sign, uniform drift rejection/acceptance, paused subtitle updates and per-release storage isolation.

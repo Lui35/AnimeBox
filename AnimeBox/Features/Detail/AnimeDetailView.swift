@@ -676,6 +676,7 @@ struct PlayerSheet: View {
     @State private var showingUpNext = false
     @State private var isPlayerVisible = true
     @State private var isFullscreen = false
+    @State private var inspectorTab: PlaybackPanelTab?
     @AppStorage("playback.prefersFullscreen") private var prefersFullscreen = false
     @State private var restoredFullscreen = false
     @State private var nextPreloadTask: Task<Void, Never>?
@@ -718,6 +719,9 @@ struct PlayerSheet: View {
                 Color.black.ignoresSafeArea()
                 if let player, !anime4KBenchmark.isRunning {
                     if !isFullscreen {
+                      PlaybackWorkspace(player: player, tracks: tracks, mode: anime4KMode, pictureInPicture: pictureInPicture,
+                        selection: $inspectorTab, onReplay: { showingUpNext = false },
+                        inspector: { playbackPanel(player: player, tab: $0) }) {
                         ZStack(alignment: .bottom) {
                             PlaybackSurface(player: player, mode: anime4KMode, pictureInPicture: pictureInPicture)
                                 .allowsHitTesting(false)
@@ -731,7 +735,7 @@ struct PlayerSheet: View {
                                 isFullscreen: false,
                                 toggleFullscreen: { enterFullscreen() },
                                 onSwipeDown: closePlayer,
-                                panel: { AnyView(playbackPanel(player: player, tab: $0)) }
+                                onOpenPanel: { inspectorTab = $0 }
                             ) {
                                 HStack(alignment: .bottom, spacing: 16) {
                                     if introSkipEnabled, let introSkip {
@@ -758,6 +762,7 @@ struct PlayerSheet: View {
                             .id(ObjectIdentifier(player))
                         }
                         .ignoresSafeArea(edges: .horizontal)
+                      }
                     }
                 }
                 else if let error {
@@ -788,14 +793,14 @@ struct PlayerSheet: View {
                 }
             }
             .overlay(alignment: .top) {
-                if downloadedPlayback, player != nil, !usesHomePC {
+                if inspectorTab == nil, downloadedPlayback, player != nil, !usesHomePC {
                     Label(preferEnhancedDownload || model.downloads.originalURL(for: episode.id) == nil ? "Enhanced copy · Offline" : "Playing offline", systemImage: "arrow.down.circle.fill")
                         .font(.caption.weight(.semibold))
                         .padding(8)
                         .background(.regularMaterial, in: Capsule())
                         .padding(.top, 64)
                         .allowsHitTesting(false)
-                } else if usesHomePC, player != nil {
+                } else if inspectorTab == nil, usesHomePC, player != nil {
                     Label("Home PC · A+A HQ · \(HomePCQuality.title(for: homePCSession?.resolution ?? "1080"))", systemImage: "desktopcomputer")
                         .font(.caption.weight(.semibold)).padding(8)
                         .background(.regularMaterial, in: Capsule())
@@ -804,13 +809,13 @@ struct PlayerSheet: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if showingUpNext { upNextPanel.transition(.move(edge: .bottom).combined(with: .opacity)) }
+                if showingUpNext && inspectorTab == nil { upNextPanel.transition(.move(edge: .bottom).combined(with: .opacity)) }
             }
             .navigationTitle(episode.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .top) {
-                if !isFullscreen { playerHeader }
+                if !isFullscreen && inspectorTab == nil { playerHeader }
             }
             .interactiveDismissDisabled()
             .onAppear {
@@ -892,6 +897,7 @@ struct PlayerSheet: View {
         .fullScreenCover(isPresented: $isFullscreen) {
             FullscreenPlaybackView(
                 tracks: tracks,
+                inspectorTab: $inspectorTab,
                 player: $player,
                 modeRawValue: $anime4KModeRawValue,
                 benchmark: anime4KBenchmark,
@@ -1045,7 +1051,7 @@ struct PlayerSheet: View {
     }
 
     private func playbackPanel(player: AVPlayer, tab: PlaybackPanelTab) -> some View {
-        PlaybackPanel(tracks: tracks, player: player, title: anime.name + " · " + episode.displayTitle,
+        PlaybackPanel(close: { inspectorTab = nil }, tracks: tracks, player: player, title: anime.name + " · " + episode.displayTitle,
             releaseName: selectedSource?.filename ?? selectedSource?.title ?? (usesHomePC ? "Home PC enhanced playback" : "Saved video"),
             sources: sources, selectedSourceID: selectedSource?.id, selectSource: selectPlaybackSource,
             findSubtitles: { startSubtitleLookup(force: true) },
@@ -1275,7 +1281,8 @@ struct PlayerSheet: View {
         subtitleSearchTask?.cancel()
         let requestID = retryToken
         let source = selectedSource
-        tracks.isFindingSubtitles = true; tracks.subtitleStatus = nil
+        let providers = AddonConfiguration.enabledSubtitleProviders
+        tracks.beginSubtitleSearch(providers)
         subtitleSearchTask = Task {
             do {
                 if !force, let session = homePCSession,
@@ -1285,7 +1292,12 @@ struct PlayerSheet: View {
                     tracks.addPreferredCachedSubtitle(subtitle)
                     return
                 }
-                let values = try await model.api.subtitleSources(epID: episode.id, source: source, language: force ? "all" : PlaybackPreferences.subtitleLanguage())
+                let values = try await model.api.subtitleSearch(epID: episode.id, source: source, language: force ? "all" : PlaybackPreferences.subtitleLanguage(), providers: providers) { result in
+                    Task { @MainActor in
+                        guard requestIsCurrent(requestID) else { return }
+                        tracks.receiveProvider(result)
+                    }
+                }
                 guard requestIsCurrent(requestID) else { return }
                 tracks.addOnlineSubtitles(values, includesAllLanguages: force)
             } catch {
@@ -1569,6 +1581,7 @@ final class PlaybackDisplaySleepController: ObservableObject {
 
 private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     @ObservedObject var tracks: PlaybackTracks
+    @Binding var inspectorTab: PlaybackPanelTab?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var player: AVPlayer?
     @Binding var modeRawValue: String
@@ -1608,7 +1621,12 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     @State private var systemVolumeView = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 120, height: 44))
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        Group {
+          if let player, inspectorTab != nil {
+            PlaybackWorkspace(player: player, tracks: tracks, mode: mode, pictureInPicture: pictureInPicture,
+                selection: $inspectorTab, onReplay: { isEpisodeComplete = false }, inspector: { panel(player, $0) }) { EmptyView() }
+          } else {
+            ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
             if let player, !benchmark.isRunning {
                 PlaybackSurface(player: player, mode: mode, pictureInPicture: pictureInPicture)
@@ -1638,7 +1656,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                         onInteraction: scheduleControlFade,
                         isFullscreen: true,
                         toggleFullscreen: { isPresented = false },
-                        panel: { panel(player, $0) }
+                        onOpenPanel: { inspectorTab = $0 }
                     ) {
                         HStack(alignment: .bottom, spacing: 16) {
                             if introSkipEnabled, let introSkip {
@@ -1692,6 +1710,8 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                 controller: benchmark,
                 applyMode: selectMode
             )
+            }
+          }
         }
         .background {
             // Keep the system volume slider attached while gestures drive it.
@@ -1702,7 +1722,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                 .accessibilityHidden(true)
         }
         .overlay(alignment: .top) {
-            if let player, controlsAreVisible, !benchmark.isRunning, benchmark.report == nil {
+            if let player, controlsAreVisible, inspectorTab == nil, !benchmark.isRunning, benchmark.report == nil {
                 HStack {
                     VStack(spacing: 3) {
                         Text(animeName).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -1733,6 +1753,10 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
         }
         .sheet(isPresented: $showingPCSetup) { HomePCSetupView() }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsAreVisible)
+        .onChange(of: inspectorTab) { _, value in
+            controlHideTask?.cancel()
+            if value == nil { controlsAreVisible = true; scheduleControlFade() }
+        }
         .onChange(of: isEpisodeComplete) { _, complete in
             if complete {
                 controlHideTask?.cancel()
