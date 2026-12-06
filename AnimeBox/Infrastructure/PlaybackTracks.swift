@@ -40,7 +40,7 @@ enum TimedSubtitles {
     }
 }
 
-struct CachedSubtitle: Codable, Identifiable { var id: String; var language: String; var cues: [SubtitleCue]; var releaseKey: String? = nil; var name: String? = nil }
+struct CachedSubtitle: Codable, Identifiable { var id: String; var language: String; var cues: [SubtitleCue]; var releaseKey: String? = nil; var name: String? = nil; var match: SubtitleMatch? = nil }
 enum SubtitleCache {
     static func location(_ episodeID: String) -> URL {
         let key = SHA256.hash(data: Data(episodeID.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -56,7 +56,7 @@ enum SubtitleCache {
         let (data, response) = try await session.data(for: request)
         try CatalogAPI.validate(response)
         guard data.count <= 4 * 1024 * 1024, let text = String(data: data, encoding: .utf8) else { throw APIError.message("Subtitle is too large or is not UTF-8 text.") }
-        let cached = CachedSubtitle(id: track.id, language: track.lang, cues: try TimedSubtitles.parse(text), releaseKey: releaseKey, name: track.name)
+        let cached = CachedSubtitle(id: track.id, language: track.lang, cues: try TimedSubtitles.parse(text), releaseKey: releaseKey, name: track.name, match: track.match)
         var saved = load(episodeID).filter { $0.id != cached.id || $0.releaseKey != releaseKey }; saved.append(cached)
         let url = location(episodeID)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -78,6 +78,11 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
     @Published var audioNotice: String?
     @Published var subtitleStatus: String?
     @Published var isFindingSubtitles = false
+    @Published private(set) var hasAllOnlineResults = false
+    @Published private(set) var timing = SubtitleTiming()
+    @Published private(set) var syncAnchor: SubtitleTiming.Anchor?
+    @Published private(set) var isLoadingSubtitle = false
+    @Published private(set) var subtitleCues: [SubtitleCue] = []
     private let subtitleSession: URLSession
     init(subtitleSession: URLSession = URLSession(configuration: .ephemeral)) { self.subtitleSession = subtitleSession; super.init() }
     private var player: AVPlayer?
@@ -129,7 +134,7 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self, self.player === player, !self.cues.isEmpty else { return }
-                self.text = TimedSubtitles.text(at: time.seconds, cues: self.cues)
+                self.refreshText(at: time.seconds)
             }
         }
         applyPreferredSubtitles()
@@ -154,11 +159,19 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
             && !cached.contains(where: { TrackLanguage.matches($0.language, preferred: preferredSubtitle) })
             && !external.contains(where: { TrackLanguage.matches($0.lang, preferred: preferredSubtitle) })
     }
-    func addOnlineSubtitles(_ values: [StreamSubtitle]) {
-        var urls = Set(external.map(\.url))
-        external += values.filter { urls.insert($0.url).inserted }
+    func addOnlineSubtitles(_ values: [StreamSubtitle], includesAllLanguages: Bool = false) {
+        hasAllOnlineResults = hasAllOnlineResults || includesAllLanguages
+        for value in values {
+            if let index = external.firstIndex(where: { $0.url == value.url }) {
+                var updated = value; updated.id = external[index].id; external[index] = updated
+            } else { external.append(value) }
+        }
+        external = external.enumerated().sorted {
+            let a = $0.element.match?.rank ?? 2, b = $1.element.match?.rank ?? 2
+            return a == b ? $0.offset < $1.offset : a < b
+        }.map(\.element)
         isFindingSubtitles = false
-        subtitleStatus = values.isEmpty ? "No \(TrackLanguage.name(preferredSubtitle)) subtitles were found for this episode." : nil
+        subtitleStatus = values.isEmpty ? "No subtitle results were found for this episode." : nil
         if !userChoseSubtitle { applyPreferredSubtitles() }
     }
     func addPreferredCachedSubtitle(_ value: CachedSubtitle) {
@@ -169,8 +182,13 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
     private func applyPreferredSubtitles() {
         guard TrackLanguage.normalized(preferredSubtitle) != nil else { return }
         if let option = embedded.first(where: { Self.matches($0, language: preferredSubtitle) }) { selectEmbedded(option, userInitiated: false) }
-        else if let value = cached.first(where: { TrackLanguage.matches($0.language, preferred: preferredSubtitle) }) { selectCached(value, userInitiated: false) }
-        else if let value = external.first(where: { TrackLanguage.matches($0.lang, preferred: preferredSubtitle) }) { selectExternal(value, userInitiated: false) }
+        else {
+            let saved = cached.filter { TrackLanguage.matches($0.language, preferred: preferredSubtitle) }.min { ($0.match?.rank ?? 2) < ($1.match?.rank ?? 2) }
+            let online = external.first { TrackLanguage.matches($0.lang, preferred: preferredSubtitle) }
+            if let online, (online.match?.rank ?? 1) < (saved?.match?.rank ?? (saved == nil ? 3 : 2)) { selectExternal(online, userInitiated: false) }
+            else if let saved { selectCached(saved, userInitiated: false) }
+            else if let online { selectExternal(online, userInitiated: false) }
+        }
     }
     var selectedAudioIndex: Int {
         if let requestedAudio { return audio.firstIndex(of: requestedAudio) ?? 0 }
@@ -191,34 +209,85 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         if let item = player?.currentItem, item.status == .readyToPlay { item.select(option, in: group) }; selectedAudio = option.displayName
     }
     func selectEmbedded(_ option: AVMediaSelectionOption, userInitiated: Bool = true) {
-        selectionTask?.cancel(); cues = []; text = ""; error = nil
+        selectionTask?.cancel(); cues = []; subtitleCues = []; text = ""; error = nil
+        timing = .init(); syncAnchor = nil; isLoadingSubtitle = false
         userChoseSubtitle = userChoseSubtitle || userInitiated
         guard let group = subtitleGroup else { return }
         requestedSubtitle = option
         if let item = player?.currentItem, item.status == .readyToPlay { item.select(option, in: group) }; selectedSubtitle = "embedded:" + option.displayName
     }
     func selectCached(_ value: CachedSubtitle, userInitiated: Bool = true) {
-        off(userInitiated: userInitiated); cues = value.cues; selectedSubtitle = value.id
+        guard value.releaseKey == releaseKey else { error = "These subtitles belong to another playback release."; return }
+        off(userInitiated: userInitiated); cues = value.cues; subtitleCues = value.cues; selectedSubtitle = value.id
+        if !cached.contains(where: { $0.id == value.id }) { cached.append(value) }
+        restoreTiming(); refreshText()
     }
     func selectExternal(_ value: StreamSubtitle, userInitiated: Bool = true) {
         off(userInitiated: userInitiated); selectedSubtitle = value.id
+        isLoadingSubtitle = true
         let currentRevision = revision; let id = episodeID; let key = releaseKey
         selectionTask = Task {
             do {
                 let result = try await SubtitleCache.fetch(value, episodeID: id, releaseKey: key, session: subtitleSession)
                 guard !Task.isCancelled, revision == currentRevision else { return }
-                cues = result.cues; cached = SubtitleCache.load(id).filter { $0.releaseKey == key }
+                cues = result.cues; subtitleCues = result.cues; cached = SubtitleCache.load(id).filter { $0.releaseKey == key }
+                isLoadingSubtitle = false; restoreTiming(); refreshText()
             } catch {
                 guard !Task.isCancelled, revision == currentRevision else { return }
                 self.error = "Could not load subtitles. Choose another track or subtitle release."
+                isLoadingSubtitle = false
             }
         }
     }
     func off(userInitiated: Bool = true) {
-        selectionTask?.cancel(); cues = []; text = ""; error = nil; selectedSubtitle = "off"
+        selectionTask?.cancel(); cues = []; subtitleCues = []; text = ""; error = nil; selectedSubtitle = "off"
+        timing = .init(); syncAnchor = nil; isLoadingSubtitle = false
         userChoseSubtitle = userChoseSubtitle || userInitiated
         requestedSubtitle = nil
         if let group = subtitleGroup, let item = player?.currentItem, item.status == .readyToPlay { item.select(nil, in: group) }
+    }
+    var canAdjustTiming: Bool { !subtitleCues.isEmpty && !selectedSubtitle.hasPrefix("embedded:") }
+    var selectedSubtitleName: String {
+        if selectedSubtitle == "off" { return "Off" }
+        if selectedSubtitle.hasPrefix("embedded:") { return String(selectedSubtitle.dropFirst(9)) + " · Embedded" }
+        if let value = external.first(where: { $0.id == selectedSubtitle }) { return value.name ?? TrackLanguage.name(value.lang) }
+        if let value = cached.first(where: { $0.id == selectedSubtitle }) { return value.name ?? TrackLanguage.name(value.language) }
+        return "Text subtitles"
+    }
+    func adjustTiming(by seconds: Double) {
+        guard canAdjustTiming else { return }
+        var value = timing; value.offset = min(3600, max(-3600, value.offset + seconds))
+        setTiming(value)
+    }
+    func resetTiming() { guard canAdjustTiming else { return }; syncAnchor = nil; setTiming(.init()) }
+    @discardableResult func align(cue: SubtitleCue, at videoTime: Double, correctDrift: Bool) -> Bool {
+        guard canAdjustTiming, videoTime.isFinite, videoTime >= 0 else { return false }
+        let anchor = SubtitleTiming.Anchor(subtitleTime: cue.start, videoTime: videoTime)
+        if correctDrift {
+            guard let first = syncAnchor, let value = SubtitleTiming.aligning(first: first, second: anchor), value.isValid else {
+                error = "Choose a matching line at least a minute after the first point. If the edit differs, try another subtitle release."
+                return false
+            }
+            setTiming(value)
+        } else {
+            let value = SubtitleTiming.aligning(subtitleTime: cue.start, videoTime: videoTime)
+            guard value.isValid else { return false }
+            syncAnchor = anchor; setTiming(value)
+        }
+        return true
+    }
+    private func restoreTiming() {
+        timing = SubtitleTimingStore.load(episode: episodeID, release: releaseKey, subtitle: selectedSubtitle)
+    }
+    private func setTiming(_ value: SubtitleTiming) {
+        guard value.isValid else { return }
+        timing = value; error = nil
+        SubtitleTimingStore.save(value, episode: episodeID, release: releaseKey, subtitle: selectedSubtitle)
+        refreshText()
+    }
+    func refreshText(at seconds: Double? = nil) {
+        guard !cues.isEmpty else { return }
+        text = TimedSubtitles.text(at: timing.subtitleTime(at: seconds ?? player?.currentTime().seconds ?? 0), cues: cues)
     }
     func detach() {
         revision = UUID(); off(userInitiated: false)
@@ -227,6 +296,7 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         readinessObserver = nil; requestedAudio = nil; requestedSubtitle = nil
         output = nil; observer = nil; player = nil; audio = []; embedded = []; external = []; cached = []
         audioGroup = nil; subtitleGroup = nil; audioNotice = nil; subtitleStatus = nil; isFindingSubtitles = false; userChoseSubtitle = false; userChoseAudio = false
+        hasAllOnlineResults = false
     }
     nonisolated func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString], nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
         let value = strings.map(\.string).joined(separator: "\n")
@@ -271,11 +341,15 @@ struct PlaybackTrackMenus: View {
 
 struct SubtitleOverlay: View {
     @ObservedObject var tracks: PlaybackTracks
+    var controlsVisible = true
+    @AppStorage("playback.subtitleSize") private var subtitleSize = 20.0
+    @AppStorage("playback.subtitleBottom") private var subtitleBottom = 70.0
+    @ScaledMetric(relativeTo: .body) private var scaledSize = 20.0
     var body: some View {
         VStack { Spacer(); if !tracks.text.isEmpty {
-            Text(tracks.text).font(.system(size: 20, weight: .semibold)).multilineTextAlignment(.center)
+            Text(tracks.text).font(.system(size: scaledSize * subtitleSize / 20, weight: .semibold)).multilineTextAlignment(.center)
                 .foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4)
-                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5)).padding(.bottom, 70)
+                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5)).padding(.bottom, max(subtitleBottom, controlsVisible ? 170 : 20))
         } }.padding(.horizontal, 16).allowsHitTesting(false).accessibilityHidden(true)
     }
 }

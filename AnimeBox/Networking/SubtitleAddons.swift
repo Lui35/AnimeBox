@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 actor SubtitleAddons {
     static let defaultManifest = URL(string: "https://opensubtitles-v3.strem.io/manifest.json")!
@@ -26,6 +27,7 @@ actor SubtitleAddons {
     private let session: URLSession
     private var kitsu: [Int: KitsuMeta] = [:]
     private var manifests: [URL: (Date, Manifest)] = [:]
+    private var fingerprints: [String: SubtitleFileIdentity.Fingerprint] = [:]
     init(session: URLSession) { self.session = session }
 
     static func manifestURL(_ value: String) throws -> URL {
@@ -60,23 +62,62 @@ actor SubtitleAddons {
                 throw APIError.message("This subtitle addon does not support the episode’s identifier.")
             }
         }
+        var source = source
+        if let original = source, original.videoHash?.range(of: #"^[a-fA-F0-9]{16}$"#, options: .regularExpression) == nil {
+            do {
+                let fingerprint: SubtitleFileIdentity.Fingerprint
+                if let saved = fingerprints[original.cacheKey] { fingerprint = saved }
+                else {
+                    fingerprint = try await SubtitleFileIdentity.compute(url: original.url, headers: original.headers, session: session)
+                    if fingerprints.count >= 32 { fingerprints.removeAll() }
+                    fingerprints[original.cacheKey] = fingerprint
+                }
+                source?.videoHash = fingerprint.hash; source?.videoSize = fingerprint.size
+            } catch {
+                try Task.checkCancellation() // A server without byte ranges must not prevent subtitle lookup.
+            }
+        }
+        if source?.filename == nil, let candidate = source, ["mkv", "mp4", "m4v", "webm"].contains(candidate.url.pathExtension.lowercased()) {
+            source?.filename = candidate.url.lastPathComponent
+        }
         let endpoint = Self.subtitleURL(manifest: url, videoID: videoID, source: source)
         struct Shape: Decodable {
             struct Row: Decodable {
                 var id: String?; var url: URL; var lang: String
                 var movieReleaseName: String?; var subtitleFileName: String?
+                var label: String?; var name: String?; var moviehash: String?
+                var moviehashmatch: Bool?
+                enum CodingKeys: String, CodingKey { case id, url, lang, movieReleaseName, subtitleFileName, label, name, moviehash, moviehashmatch }
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    id = try c.decodeIfPresent(String.self, forKey: .id); url = try c.decode(URL.self, forKey: .url); lang = try c.decode(String.self, forKey: .lang)
+                    movieReleaseName = try c.decodeIfPresent(String.self, forKey: .movieReleaseName)
+                    subtitleFileName = try c.decodeIfPresent(String.self, forKey: .subtitleFileName)
+                    label = try c.decodeIfPresent(String.self, forKey: .label); name = try c.decodeIfPresent(String.self, forKey: .name)
+                    moviehash = try c.decodeIfPresent(String.self, forKey: .moviehash)
+                    moviehashmatch = (try? c.decode(Bool.self, forKey: .moviehashmatch))
+                        ?? (try? c.decode(String.self, forKey: .moviehashmatch)).map { ["1", "true"].contains($0.lowercased()) }
+                }
             }
             var subtitles: [Row]
         }
         let response: Shape = try await read(endpoint)
+        let providerKey = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let validHash = source?.videoHash.flatMap { $0.range(of: #"^[a-fA-F0-9]{16}$"#, options: .regularExpression) != nil ? $0 : nil }
         var seen: Set<URL> = []
         return response.subtitles.compactMap { row in
             guard row.url.scheme == "https", row.url.host != nil, row.url.user == nil, row.url.password == nil,
-                  TrackLanguage.matches(row.lang, preferred: language), seen.insert(row.url).inserted else { return nil }
-            let release = row.movieReleaseName ?? row.subtitleFileName
-            return StreamSubtitle(id: "addon:" + (row.id ?? row.url.absoluteString), url: row.url, lang: row.lang,
-                name: release.map { String($0.prefix(100)) })
-        }
+                  (language == "all" || TrackLanguage.matches(row.lang, preferred: language)), seen.insert(row.url).inserted else { return nil }
+            let release = row.movieReleaseName ?? row.subtitleFileName ?? row.label ?? row.name
+            let hashMatch = validHash != nil && (row.moviehashmatch == true || row.moviehash?.lowercased() == validHash?.lowercased())
+            let match: SubtitleMatch = hashMatch ? .hash : (SubtitleMatch.releaseName(release, matches: source?.filename) ? .filename : .unverified)
+            let identity = row.id ?? SHA256.hash(data: Data(row.url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+            return StreamSubtitle(id: "addon:" + providerKey + ":" + identity, url: row.url, lang: row.lang,
+                name: release.map { String($0.prefix(200)) }, match: match)
+        }.enumerated().sorted { a, b in
+            let ar = a.element.match?.rank ?? 2, br = b.element.match?.rank ?? 2
+            return ar == br ? a.offset < b.offset : ar < br
+        }.map(\.element)
     }
 
     static func imdbVideoID(key: EpisodeKey, kitsuID: Int, metadata: KitsuMeta) throws -> String {

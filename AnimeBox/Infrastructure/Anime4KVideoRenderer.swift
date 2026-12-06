@@ -442,16 +442,19 @@ struct Anime4KBenchmarkOverlay: View {
 struct Anime4KVideoPlayer: UIViewRepresentable {
     let player: AVPlayer
     let preset: Anime4KPreset
+    var fillsFrame = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> Anime4KRenderView {
         let view = Anime4KRenderView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        view.fillsFrame = fillsFrame
         context.coordinator.attach(player: player, view: view, preset: preset)
         return view
     }
 
     func updateUIView(_ view: Anime4KRenderView, context: Context) {
+        view.fillsFrame = fillsFrame
         context.coordinator.update(player: player, view: view, preset: preset)
     }
 
@@ -584,13 +587,14 @@ struct PlaybackSurface: View {
     let player: AVPlayer
     let mode: Anime4KPlaybackMode
     let pictureInPicture: PlaybackPictureInPicture
+    @AppStorage("playback.videoFit") private var videoFit = "fit"
 
     var body: some View {
         if let preset = mode.preset {
-            Anime4KVideoPlayer(player: player, preset: preset)
+            Anime4KVideoPlayer(player: player, preset: preset, fillsFrame: videoFit == "fill")
                 .id(mode)
         } else {
-            StandardVideoSurface(player: player, pictureInPicture: pictureInPicture)
+            StandardVideoSurface(player: player, pictureInPicture: pictureInPicture, fillsFrame: videoFit == "fill")
         }
     }
 }
@@ -598,17 +602,19 @@ struct PlaybackSurface: View {
 private struct StandardVideoSurface: UIViewRepresentable {
     let player: AVPlayer
     let pictureInPicture: PlaybackPictureInPicture
+    var fillsFrame = false
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         view.pictureInPicture = pictureInPicture
         view.playerLayer.player = player
-        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.videoGravity = fillsFrame ? .resizeAspectFill : .resizeAspect
         return view
     }
 
     func updateUIView(_ view: PlayerLayerView, context: Context) {
         view.playerLayer.player = player
+        view.playerLayer.videoGravity = fillsFrame ? .resizeAspectFill : .resizeAspect
     }
 }
 
@@ -708,6 +714,7 @@ private struct AirPlayPicker: UIViewRepresentable {
 }
 
 final class Anime4KRenderView: MTKView {
+    var fillsFrame = false { didSet { if oldValue != fillsFrame { draw() } } }
     private var frameBuffer: CVPixelBuffer?
     private let renderContext: CIContext?
     private let renderCommandQueue: MTLCommandQueue?
@@ -757,10 +764,9 @@ final class Anime4KRenderView: MTKView {
         if let frameBuffer, let renderContext {
             let image = CIImage(cvPixelBuffer: frameBuffer)
             let destinationSize = CGSize(width: drawable.texture.width, height: drawable.texture.height)
-            let scale = min(
-                destinationSize.width / image.extent.width,
-                destinationSize.height / image.extent.height
-            )
+            let horizontal = destinationSize.width / image.extent.width
+            let vertical = destinationSize.height / image.extent.height
+            let scale = fillsFrame ? max(horizontal, vertical) : min(horizontal, vertical)
             let scaledSize = CGSize(width: image.extent.width * scale, height: image.extent.height * scale)
             let translated = image
                 .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -790,6 +796,7 @@ struct PlaybackControls<NextEpisode: View>: View {
     let isFullscreen: Bool
     let toggleFullscreen: () -> Void
     var onSwipeDown: (() -> Void)?
+    var panel: ((PlaybackPanelTab) -> AnyView)? = nil
     @ViewBuilder let nextEpisode: () -> NextEpisode
     @State private var isPlaying = true
     @State private var currentTime = 0.0
@@ -800,7 +807,7 @@ struct PlaybackControls<NextEpisode: View>: View {
     var body: some View {
         ZStack {
             if areVisible {
-                Color.black.opacity(0.15).allowsHitTesting(false)
+                LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
                 transport
             }
         }
@@ -808,7 +815,10 @@ struct PlaybackControls<NextEpisode: View>: View {
         .overlay(alignment: .bottomTrailing) {
             VStack(alignment: .trailing, spacing: 8) {
                 nextEpisode()
-                if areVisible { timeline }
+                if areVisible {
+                    timeline
+                    if let panel { PlaybackPanelLauncher(panel: panel, onInteraction: onInteraction) }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
@@ -844,7 +854,8 @@ struct PlaybackControls<NextEpisode: View>: View {
             Image(systemName: icon)
                 .font(.system(size: size * 0.43, weight: .medium))
                 .frame(width: size, height: size)
-                .background(.regularMaterial, in: Circle())
+                .background(.black.opacity(0.45), in: Circle())
+                .overlay { Circle().stroke(.white.opacity(0.2), lineWidth: 1) }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -858,7 +869,8 @@ struct PlaybackControls<NextEpisode: View>: View {
                 in: 0...max(duration, 1),
                 onEditingChanged: scrubStateChanged
             )
-            .tint(.white)
+            .tint(CloudTheme.amber)
+            .background { Capsule().fill(.white.opacity(0.22)).frame(height: 3).padding(.horizontal, 16) }
             .accessibilityLabel("Playback position")
             .accessibilityValue(PlaybackTimeFormatter.string(currentTime))
             HStack {

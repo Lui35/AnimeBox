@@ -1,6 +1,63 @@
 import XCTest
 
 final class PlaybackUITests: XCTestCase {
+    @MainActor func testSubtitleResultsTimingAndVideoPanel() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication(); app.launch()
+        let open = app.buttons["Open test episode"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: open); waitForExpectations(timeout: 15)
+        open.tap()
+        let captions = app.buttons["Open subtitles panel"]
+        XCTAssertTrue(captions.waitForExistence(timeout: 20), app.debugDescription)
+        capture(app, "AnimeBox player controls")
+        captions.tap()
+        let alternate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Release B · Arabic")).firstMatch
+        for _ in 0..<4 { if alternate.exists && alternate.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(alternate.waitForExistence(timeout: 5), app.debugDescription)
+        alternate.tap()
+        let adjustments = app.buttons["Sync & appearance"]
+        for _ in 0..<4 { if adjustments.exists && adjustments.isHittable { break }; app.swipeDown() }
+        XCTAssertTrue(adjustments.exists); adjustments.tap()
+        let later = app.buttons["Later"]
+        for _ in 0..<4 { if later.exists && later.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(later.exists, app.debugDescription); later.tap()
+        XCTAssertTrue(app.staticTexts["subtitle-delay"].label.contains("0.25"), app.debugDescription)
+        capture(app, "Subtitle release and timing controls")
+        app.buttons["Sync to dialogue"].tap()
+        XCTAssertTrue(app.navigationBars["Sync to dialogue"].waitForExistence(timeout: 5))
+        let line = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "هذه ترجمة الإصدار الآخر")).firstMatch
+        XCTAssertTrue(line.exists); line.tap()
+        app.buttons["Close playback panel"].tap()
+        app.buttons["Open video panel"].tap()
+        XCTAssertTrue(app.buttons["1.25×"].waitForExistence(timeout: 5)); app.buttons["1.25×"].tap()
+        let fill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fill")).firstMatch
+        XCTAssertTrue(fill.exists); fill.tap()
+        capture(app, "Video speed aspect and enhancement")
+        app.buttons["Close playback panel"].tap()
+        // Pause before rotation so automatic control fading cannot race accessibility queries.
+        if app.buttons["Pause"].exists { app.buttons["Pause"].tap() }
+        app.buttons["Enter full screen"].tap()
+        expectation(for: NSPredicate { _, _ in app.frame.width > app.frame.height }, evaluatedWith: app)
+        waitForExpectations(timeout: 20)
+        if !app.buttons["Exit full screen"].exists { app.tap() }
+        XCTAssertTrue(app.buttons["Exit full screen"].waitForExistence(timeout: 5), app.debugDescription)
+        if !app.buttons["Open subtitles panel"].isHittable { app.tap() }
+        XCTAssertTrue(app.buttons["Open subtitles panel"].exists)
+        capture(app, "AnimeBox landscape player")
+        app.buttons["Open subtitles panel"].tap()
+        XCTAssertTrue(app.buttons["Close playback panel"].waitForExistence(timeout: 5))
+        capture(app, "Landscape subtitle results")
+        app.buttons["Close playback panel"].tap()
+        if !app.buttons["Exit full screen"].isHittable { app.tap() }
+        app.buttons["Exit full screen"].tap()
+        XCUIDevice.shared.orientation = .portrait
+        app.buttons["Close player"].tap()
+    }
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+    }
     @MainActor
     func testPhoneAudioSubtitlesAnime4KAndFullscreen() {
         continueAfterFailure = false

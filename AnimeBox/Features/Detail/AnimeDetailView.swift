@@ -648,6 +648,7 @@ struct PlayerSheet: View {
     @State private var pcAudioTracks: [HomePCTrack] = []
     @State private var pcSubtitleTracks: [HomePCTrack] = []
     @State private var pcAudioIndex = -1
+    @State private var pcActiveAudioIndex: Int?
     @State private var pcAudioLanguage: String?
     @State private var currentPlaybackReleaseKey: String?
     @State private var pcReleaseKey: String?
@@ -729,7 +730,8 @@ struct PlayerSheet: View {
                                 onInteraction: { _ in },
                                 isFullscreen: false,
                                 toggleFullscreen: { enterFullscreen() },
-                                onSwipeDown: closePlayer
+                                onSwipeDown: closePlayer,
+                                panel: { AnyView(playbackPanel(player: player, tab: $0)) }
                             ) {
                                 HStack(alignment: .bottom, spacing: 16) {
                                     if introSkipEnabled, let introSkip {
@@ -791,11 +793,13 @@ struct PlayerSheet: View {
                         .font(.caption.weight(.semibold))
                         .padding(8)
                         .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 64)
                         .allowsHitTesting(false)
                 } else if usesHomePC, player != nil {
                     Label("Home PC · A+A HQ · \(HomePCQuality.title(for: homePCSession?.resolution ?? "1080"))", systemImage: "desktopcomputer")
                         .font(.caption.weight(.semibold)).padding(8)
                         .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 64)
                         .allowsHitTesting(false)
                 }
             }
@@ -804,21 +808,9 @@ struct PlayerSheet: View {
             }
             .navigationTitle(episode.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close player", systemImage: "xmark", action: closePlayer)
-                        .labelStyle(.iconOnly)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !isFullscreen {
-                        if player != nil || !sources.isEmpty { playbackSettingsMenu }
-                        if player != nil {
-                        PlaybackOutputControls(pictureInPicture: pictureInPicture, isEnhanced: anime4KMode.preset != nil, allowsAirPlay: !usesHomePC)
-                        Button("Enter full screen", systemImage: "arrow.up.left.and.arrow.down.right") { enterFullscreen() }
-                            .labelStyle(.iconOnly)
-                        }
-                    }
-                }
+            .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) {
+                if !isFullscreen { playerHeader }
             }
             .interactiveDismissDisabled()
             .onAppear {
@@ -830,6 +822,7 @@ struct PlayerSheet: View {
                 updateDisplaySleep()
             }
         }
+        .preferredColorScheme(.dark)
         .overlay {
             if !isFullscreen {
                 Anime4KBenchmarkOverlay(
@@ -907,6 +900,7 @@ struct PlayerSheet: View {
                 isEnhancedCopy: isPlayingEnhancedCopy,
                 continueOriginal: continueOriginalPlayback,
                 settingsMenu: playbackSettingsMenu,
+                panel: { AnyView(playbackPanel(player: $0, tab: $1)) },
                 introSkip: $introSkip,
                 outroSkip: $outroSkip,
                 showingPCSetup: $showingPCSetup,
@@ -933,6 +927,25 @@ struct PlayerSheet: View {
         usesHomePC || isPlayingEnhancedCopy ? .off : (Anime4KPlaybackMode(rawValue: anime4KModeRawValue) ?? .off)
     }
 
+    private var playerHeader: some View {
+        HStack(spacing: 6) {
+            Button(action: closePlayer) { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close player")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(anime.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(episode.displayTitle).font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if player != nil || !sources.isEmpty { playbackSettingsMenu }
+            if player != nil {
+                PlaybackOutputControls(pictureInPicture: pictureInPicture, isEnhanced: anime4KMode.preset != nil, allowsAirPlay: !usesHomePC)
+                Button { enterFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Enter full screen")
+            }
+        }
+        .buttonStyle(.plain).foregroundStyle(.white)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(LinearGradient(colors: [.black.opacity(0.9), .black.opacity(0)], startPoint: .top, endPoint: .bottom))
+    }
+
     private var isPlayingEnhancedCopy: Bool {
         preferEnhancedDownload || (!bypassHomePC && model.downloads.originalURL(for: episode.id) == nil && model.downloads.enhancedURL(for: episode.id) != nil)
     }
@@ -944,11 +957,7 @@ struct PlayerSheet: View {
                 Menu("Playback source") {
                     ForEach(sources) { source in
                         Button(source.title.isEmpty ? "Direct video" : source.title) {
-                            selectedSource = source
-                            pcAudioIndex = -1; pcAudioLanguage = nil
-                            forceStream = true
-                            tearDownPlayer(deactivateAudio: false)
-                            retryToken = UUID()
+                            selectPlaybackSource(source)
                         }
                     }
                 }
@@ -1033,6 +1042,36 @@ struct PlayerSheet: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("Playback settings")
+    }
+
+    private func playbackPanel(player: AVPlayer, tab: PlaybackPanelTab) -> some View {
+        PlaybackPanel(tracks: tracks, player: player, title: anime.name + " · " + episode.displayTitle,
+            releaseName: selectedSource?.filename ?? selectedSource?.title ?? (usesHomePC ? "Home PC enhanced playback" : "Saved video"),
+            sources: sources, selectedSourceID: selectedSource?.id, selectSource: selectPlaybackSource,
+            findSubtitles: { startSubtitleLookup(force: true) },
+            pcAudio: usesHomePC ? pcAudioTracks : [], pcSubtitles: usesHomePC ? pcSubtitleTracks : [],
+            selectedPCAudio: pcAudioIndex >= 0 ? pcAudioIndex : (pcActiveAudioIndex ?? -1),
+            selectPCAudio: usesHomePC ? { track in pcAudioIndex = track.index; playOnPC(resolution: HomePCSettings.shared.resolution) } : nil,
+            selectPCSubtitle: { track in
+                Task {
+                    do {
+                        guard let session = homePCSession else { return }
+                        let value = try await session.subtitle(index: track.index, episodeID: episode.id, name: track.name, language: track.language, releaseKey: currentPlaybackReleaseKey)
+                        guard session === homePCSession else { return }
+                        tracks.selectCached(value)
+                    } catch { tracks.error = "Could not extract this PC subtitle." }
+                }
+            }, isEnhanced: usesHomePC || isPlayingEnhancedCopy, selectEnhancement: selectAnime4KMode,
+            playOnPC: HomePCSettings.shared.pairing != nil && !usesHomePC ? { playOnPC(resolution: HomePCSettings.shared.resolution) } : nil,
+            useOriginal: continueOriginalPlayback, tab: tab)
+    }
+
+    private func selectPlaybackSource(_ source: StreamCandidate) {
+        selectedSource = source
+        pcAudioIndex = -1; pcAudioLanguage = nil
+        forceStream = true
+        tearDownPlayer(deactivateAudio: false)
+        retryToken = UUID()
     }
 
     private func playSavedEnhancedCopy() {
@@ -1123,6 +1162,7 @@ struct PlayerSheet: View {
         assetDuration = 0
         showingUpNext = false
         usesHomePC = false
+        pcActiveAudioIndex = nil
         configureAudioSession()
 
         do {
@@ -1157,6 +1197,7 @@ struct PlayerSheet: View {
             guard requestIsCurrent(requestID) else { return }
             if usesHomePC, let session = homePCSession, let info = try? await session.tracks() {
                 pcAudioTracks = info.audioTracks ?? []; pcSubtitleTracks = info.subtitleTracks ?? []
+                pcActiveAudioIndex = info.selectedAudioIndex
                 let preferred = pcAudioLanguage ?? PlaybackPreferences.audioLanguage()
                 if pcAudioIndex < 0, let chosen = pcAudioTracks.first(where: { TrackLanguage.matches($0.language, name: $0.name, preferred: preferred) }), chosen.index != (info.selectedAudioIndex ?? 0) {
                     // Older companions expose names but do not accept automatic language selection.
@@ -1229,7 +1270,7 @@ struct PlayerSheet: View {
     }
 
     private func startSubtitleLookup(force: Bool = false) {
-        guard player != nil, PlaybackPreferences.subtitleAddonEnabled, PlaybackPreferences.subtitleLanguage() != "off",
+        guard player != nil, PlaybackPreferences.subtitleAddonEnabled, (force || PlaybackPreferences.subtitleLanguage() != "off"),
               force || tracks.needsSubtitleLookup else { return }
         subtitleSearchTask?.cancel()
         let requestID = retryToken
@@ -1244,9 +1285,9 @@ struct PlayerSheet: View {
                     tracks.addPreferredCachedSubtitle(subtitle)
                     return
                 }
-                let values = try await model.api.subtitleSources(epID: episode.id, source: source)
+                let values = try await model.api.subtitleSources(epID: episode.id, source: source, language: force ? "all" : PlaybackPreferences.subtitleLanguage())
                 guard requestIsCurrent(requestID) else { return }
-                tracks.addOnlineSubtitles(values)
+                tracks.addOnlineSubtitles(values, includesAllLanguages: force)
             } catch {
                 guard requestIsCurrent(requestID) else { return }
                 tracks.isFindingSubtitles = false
@@ -1537,6 +1578,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     let isEnhancedCopy: Bool
     let continueOriginal: () -> Void
     let settingsMenu: SettingsMenu
+    let panel: (AVPlayer, PlaybackPanelTab) -> AnyView
     @Binding var introSkip: IntroSkipInterval?
     @Binding var outroSkip: IntroSkipInterval?
     @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
@@ -1572,7 +1614,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                 PlaybackSurface(player: player, mode: mode, pictureInPicture: pictureInPicture)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
-                .overlay { SubtitleOverlay(tracks: tracks) }
+                .overlay { SubtitleOverlay(tracks: tracks, controlsVisible: controlsAreVisible) }
             }
             if !benchmark.isRunning && benchmark.report == nil {
                 GeometryReader { geometry in
@@ -1595,7 +1637,8 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                         areVisible: controlsAreVisible,
                         onInteraction: scheduleControlFade,
                         isFullscreen: true,
-                        toggleFullscreen: { isPresented = false }
+                        toggleFullscreen: { isPresented = false },
+                        panel: { panel(player, $0) }
                     ) {
                         HStack(alignment: .bottom, spacing: 16) {
                             if introSkipEnabled, let introSkip {
@@ -1680,7 +1723,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                         }
                         .accessibilityLabel("Exit full screen")
                     }
-                    .background(.regularMaterial, in: Capsule())
+                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
                 }
                 .foregroundStyle(.white)
                 .buttonStyle(.plain)

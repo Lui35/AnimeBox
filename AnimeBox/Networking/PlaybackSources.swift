@@ -40,6 +40,24 @@ struct StreamSubtitle: Decodable, Hashable, Identifiable, Sendable {
     var url: URL
     var lang: String
     var name: String? = nil
+    var match: SubtitleMatch? = nil
+}
+
+enum SubtitleMatch: String, Codable, Sendable {
+    case hash, filename, unverified
+    var rank: Int { switch self { case .hash: 0; case .filename: 1; case .unverified: 2 } }
+    var label: String { switch self { case .hash: "Provider hash match"; case .filename: "Release name match"; case .unverified: "Episode match · timing unverified" } }
+    static func releaseName(_ name: String?, matches filename: String?) -> Bool {
+        func normalized(_ value: String) -> String {
+            let ext = (value as NSString).pathExtension.lowercased()
+            let base = (["srt", "vtt", "ass", "ssa", "sub", "mkv", "mp4", "m4v", "webm", "avi"].contains(ext)
+                ? (value as NSString).deletingPathExtension : value).lowercased()
+            return base.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
+        }
+        guard let name, let filename else { return false }
+        let a = normalized(name), b = normalized(filename)
+        return a.count >= 8 && a == b
+    }
 }
 
 struct StreamCandidate: Identifiable, Hashable, Sendable {

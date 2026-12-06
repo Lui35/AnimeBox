@@ -18,7 +18,7 @@ Select your signing team for a physical device. The bundle identifier is `com.al
 
 ## Connect playback
 
-Open **Settings → Playback sources**. In your AIOStreams account, enable TorBox and copy the complete configured install link ending in `manifest.json`. Paste that link into AnimeBox and choose **Verify and save**. The private configuration URL is saved in this app’s Keychain. Do not commit it to this repository.
+Open **Settings → Add-ons → AIOStreams**. In your AIOStreams account, enable TorBox and copy the complete configured install link ending in `manifest.json`. Paste that link into AnimeBox and choose **Verify and save**. The private configuration URL is saved in this app’s Keychain. Do not commit it to this repository.
 
 Discovery and series details use AniList without an account. AniList IDs map explicitly to Kitsu/MAL episode identities through ani.zip; verified MAL IDs from AniList provide a fallback. The app resolves fresh direct HTTPS sources through the configured addon. The player’s **… → Playback source** menu lets you choose another release. No torrent engine or legacy Anime Cloud backend is used.
 
@@ -78,6 +78,14 @@ Episode rows show the episode number, keeping long titles from resizing cards. H
 
 Settings → Playback defaults to Japanese audio and Arabic subtitles. The native player chooses available matching tracks; PC enhancement supports the same preference and keeps manual choices. Use the updated companion for automatic language selection; older companions can fall back to named track selection. Codec availability still depends on the release.
 
-Settings → Online subtitles enables the official OpenSubtitles v3 addon or a compatible subtitle manifest. If preferred text subtitles are missing, the player uses an explicit episode mapping to look online. Media URLs and AIO credentials are never sent to subtitle providers. Release hints help matching; availability and timing vary. Downloaded/selected sidecars are cached per release, including enhanced offline copies.
+Settings → Add-ons includes official OpenSubtitles v3 by default, or a compatible subtitle manifest. If preferred text subtitles are missing, the player uses an explicit episode mapping to look online. Media URLs and AIO credentials are never sent to subtitle providers. Release hints help matching; availability and timing vary. Downloaded/selected sidecars are cached per release, including enhanced offline copies.
+
+## Player controls and subtitle sync
+
+The player dock opens dedicated **Subtitles**, **Audio**, **Sources** and **Video** panels. Browse all available online subtitle languages/releases, filter the results, see matching evidence and choose any result. Source names and filenames provide context. Video controls include speed, fit/fill and phone/PC enhancement; the advanced menu retains benchmark, output, intro/outro and download controls.
+
+When the source omits a video hash, AnimeBox attempts bounded first/last 64 KiB reads for the standard OpenSubtitles checksum. Unsupported byte ranges fall back to episode/release hints. Provider hash matches and exact normalized release names rank before unverified results. Labels describe the evidence, not a timing guarantee.
+
+For online/saved text subtitles, **Earlier/Later** adjusts delay in quarter-second steps. **Sync to dialogue** pauses at the current frame so you can choose the corresponding line. Later, **Correct drift** adds a second point at least a minute further on. Corrections are saved per episode, video release and subtitle and used by the shared normal/Anime4K/PC overlay. Original cues remain intact; embedded captions keep their source timing. Uniform drift can be corrected, but subtitles with different scene cuts may require another release. Full automatic reference-timeline retiming is not included. See the [Nuvio comparison and implementation plan](docs/PLAYER_SUBTITLE_PLAN.md).
 
 Filler metadata uses the verified MAL identity with Jikan and a source-attributed fallback snapshot for Black Clover, Naruto, Naruto Shippuden, Bleach and One Piece. Pure filler gets a badge; mixed canon/filler stays in the watch order. Unclassified episodes remain unknown. The live guide refreshes in the background so service outages do not delay playback.
