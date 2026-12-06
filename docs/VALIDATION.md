@@ -1,5 +1,17 @@
 # Validation — 6 December 2026
 
+## v0.3 player and subtitle work
+
+- Ten focused iPhone checks passed on the committed implementation: standard checksum vectors and overflow, bounded range validation, actual two-range request enrichment, subtitle match ranking, explicit episode mapping, delay sign, uniform drift rejection/acceptance, paused subtitle updates and per-release storage isolation.
+- Two iPhone interface checks passed, including Settings → Add-ons with AIOStreams and default OpenSubtitles v3, Library/editor and the browsing/catch-up regressions.
+- Hosted regression stage passed on app commit `ffbd9e2`: 122 tests, ten optional skips and zero failures ([run 47613686059](https://github.com/Lui35/AnimeBox/actions/runs/47613686059)). Companion: 25 checks; release feed: two checks, all passed.
+- Complete hosted iPhone player UI check passed on `d38d7b7` ([run 47615420529](https://github.com/Lui35/AnimeBox/actions/runs/47615420529)): alternate Arabic subtitle selection, quarter-second delay, paused-frame line alignment, speed, fit/fill, fullscreen entry, landscape subtitle panel and return to the player. Playback is paused during fullscreen assertions so automatic control fading does not race accessibility queries. A separate local portrait run passed on the final panel layout.
+- Live Black Clover episode 50: ani.zip/Kitsu verified IMDb `tt7441658:1:50`; configured AIO returned 17 releases. OpenSubtitles returned ten results, one Arabic file named “Black Clover E50.” A request carrying one available source hash returned the same Arabic file, without a demonstrated exact release match. Its generic name differs from sampled video release names. The user’s exact selected source was not supplied, so actual lip-sync against that source remains unverified.
+- An independent range probe read only the first/last 64 KiB of a live episode-50 source; its computed OpenSubtitles checksum matched AIO’s supplied checksum. Private manifests, media URLs and raw responses remain in ignored Build/PrivateLiveTests.
+- [Player controls](images/player-controls.png), [subtitle sync](images/subtitle-sync.png), [video controls](images/video-controls.png) and [Add-ons](images/addons-settings.png) show generated media and synthetic subtitle data. The Nuvio behavior comparison is in PLAYER_SUBTITLE_PLAN.md; no Nuvio source code was copied.
+- Unsigned v0.3.0 preview built and inspected: independent bundle identity, 6,374,957 bytes; SHA-256 `7b92ff6fff22563f6d639e951e5976536844632f9edb45140f2a4bbb84a142ed`. No private configuration is bundled. No release has been published.
+- Full automatic reference-timeline synchronization and speech recognition are not implemented. Matching metadata does not prove timing. Two-point correction handles uniform drift; scene cuts can require another subtitle release. Physical phone performance and long-session A/V sync remain unverified. Validation is restricted to iPhone.
+
 ## v0.2.1 browsing and playback languages
 
 - iPhone-only CI passed for app commit `ea8b399`: [workflow run](https://github.com/Lui35/AnimeBox/actions/runs/47604600443). XCTest executed 116 tests with ten optional fixtures skipped and zero failures. Includes native MP4/MKV tracks, Arabic captions reaching the shared overlay, Japanese preference, manual subtitle override protection, release-specific caching, search cancellation/stale responses/retries and explicit episode mapping.
