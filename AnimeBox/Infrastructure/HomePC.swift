@@ -258,12 +258,14 @@ final class HomePCClient: @unchecked Sendable {
     }
 }
 
-struct HomePCTrack: Decodable, Identifiable { var index: Int; var name: String; var id: Int { index } }
+struct HomePCTrack: Decodable, Identifiable { var index: Int; var name: String; var language: String? = nil; var id: Int { index } }
 
 struct HomePCResponse: Decodable {
     var audioTracks: [HomePCTrack]?
     var subtitleTracks: [HomePCTrack]?
     var trackSelection: Bool?
+    var selectedAudioIndex: Int?
+    var preferredAudioLanguage: Bool?
     var id: String?
     var name: String?
     var mode: String?
@@ -588,10 +590,12 @@ final class HomePCPlayback {
     private var stopped = false
     var failureMessage: String? { bridge?.failureMessage }
     let resolution: String
+    private let audioTrack: Int
+    private let audioLanguage: String
 
-    private init(client: HomePCClient, id: String, resolution: String) { self.client = client; self.id = id; self.resolution = resolution }
+    private init(client: HomePCClient, id: String, resolution: String, audioTrack: Int, audioLanguage: String) { self.client = client; self.id = id; self.resolution = resolution; self.audioTrack = audioTrack; self.audioLanguage = audioLanguage }
 
-    static func cached(episodeID: String, pairing: HomePCPairing, resolution: String, audioTrack: Int = 0) async throws -> HomePCPlayback? {
+    static func cached(episodeID: String, pairing: HomePCPairing, resolution: String, audioTrack: Int = -1, audioLanguage: String = PlaybackPreferences.audioLanguage()) async throws -> HomePCPlayback? {
         let client = HomePCClient(pairing: pairing)
         let capability = try await client.json("/v1/status")
         guard capability.apiVersion == 2, capability.isolatedPlayback == true else {
@@ -601,16 +605,16 @@ final class HomePCPlayback {
             throw HomePCError.message("Update the Windows companion for 2K output.")
         }
         let response = try await client.json("/v1/sessions", method: "POST",
-            body: ["source": "cached", "episode": episodeID, "resolution": resolution, "audioTrack": String(audioTrack),
+            body: ["source": "cached", "episode": episodeID, "resolution": resolution, "audioTrack": String(capability.preferredAudioLanguage == true ? audioTrack : max(0, audioTrack)), "audioLanguage": audioLanguage,
                    "playback": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()])
         if response.status == "missing" { return nil }
         guard let id = response.id, id.range(of: #"^[A-Za-z0-9_-]{20,64}$"#, options: .regularExpression) != nil else {
             throw HomePCError.message("The PC returned an invalid session.")
         }
-        return HomePCPlayback(client: client, id: id, resolution: resolution)
+        return HomePCPlayback(client: client, id: id, resolution: resolution, audioTrack: audioTrack, audioLanguage: audioLanguage)
     }
 
-    static func create(source: URL, pairing: HomePCPairing, episodeID: String? = nil, resolution: String = "1080", audioTrack: Int = 0) async throws -> HomePCPlayback {
+    static func create(source: URL, pairing: HomePCPairing, episodeID: String? = nil, resolution: String = "1080", audioTrack: Int = -1, audioLanguage: String = PlaybackPreferences.audioLanguage()) async throws -> HomePCPlayback {
         guard source.scheme?.lowercased() == "https", let host = source.host, !host.isEmpty,
               source.user == nil, source.password == nil else {
             throw HomePCError.message("PC enhancement needs an online HTTPS video link. Your original download remains playable.")
@@ -623,14 +627,14 @@ final class HomePCPlayback {
         guard (capability.outputResolutions ?? [1080, 2160]).contains(Int(resolution) ?? 0) else {
             throw HomePCError.message("Update the Windows companion for 2K output.")
         }
-        var body = ["source": source.absoluteString, "resolution": resolution, "audioTrack": String(audioTrack),
+        var body = ["source": source.absoluteString, "resolution": resolution, "audioTrack": String(capability.preferredAudioLanguage == true ? audioTrack : max(0, audioTrack)), "audioLanguage": audioLanguage,
                     "playback": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()]
         if let episodeID { body["episode"] = episodeID }
         let response = try await client.json("/v1/sessions", method: "POST", body: body)
         guard let id = response.id, id.range(of: #"^[A-Za-z0-9_-]{20,64}$"#, options: .regularExpression) != nil else {
             throw HomePCError.message("The PC returned an invalid session.")
         }
-        let playback = HomePCPlayback(client: client, id: id, resolution: resolution)
+        let playback = HomePCPlayback(client: client, id: id, resolution: resolution, audioTrack: audioTrack, audioLanguage: audioLanguage)
         return playback
     }
 
@@ -653,12 +657,12 @@ final class HomePCPlayback {
 
     func tracks() async throws -> HomePCResponse { try await client.json("/v1/sessions/\(id)") }
 
-    func subtitle(index: Int, episodeID: String, name: String) async throws -> CachedSubtitle {
+    func subtitle(index: Int, episodeID: String, name: String, language: String? = nil, releaseKey: String? = nil) async throws -> CachedSubtitle {
         guard (0...99).contains(index) else { throw HomePCError.message("Invalid subtitle track.") }
         let (data, _) = try await client.media("/v1/sessions/\(id)/subtitles/\(index).vtt")
         guard data.count <= 4 * 1024 * 1024, let text = String(data: data, encoding: .utf8) else { throw HomePCError.message("Invalid text subtitle.") }
-        let value = CachedSubtitle(id: "pc:\(index)", language: name, cues: try TimedSubtitles.parse(text))
-        var saved = SubtitleCache.load(episodeID).filter { $0.id != value.id }; saved.append(value)
+        let value = CachedSubtitle(id: "pc:\(index)", language: language ?? name, cues: try TimedSubtitles.parse(text), releaseKey: releaseKey, name: name)
+        var saved = SubtitleCache.load(episodeID).filter { $0.id != value.id || $0.releaseKey != releaseKey }; saved.append(value)
         let location = SubtitleCache.location(episodeID)
         try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(saved).write(to: location, options: .atomic)
@@ -681,7 +685,8 @@ final class HomePCPlayback {
         try Task.checkCancellation()
         guard !stopped else { throw CancellationError() }
         _ = try await client.json("/v1/sessions/\(id)/preload", method: "POST",
-            body: ["source": source.absoluteString, "episode": episodeID, "resolution": resolution])
+            body: ["source": source.absoluteString, "episode": episodeID, "resolution": resolution,
+                   "audioTrack": String(capability.preferredAudioLanguage == true ? audioTrack : max(0, audioTrack)), "audioLanguage": audioLanguage])
     }
 
     private var lastStallReport = -Double.infinity

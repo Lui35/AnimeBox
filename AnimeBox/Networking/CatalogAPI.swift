@@ -19,9 +19,12 @@ actor CatalogAPI {
     static let live = CatalogAPI()
     let session: URLSession
     private let manifest: URL?
+    private let episodeGuide: EpisodeGuide
+    private let subtitleAddons: SubtitleAddons
+    private var malIDs: [String: Int] = [:]
     private var details: [String: (Date, AnimeDetail)] = [:]
     private var mappings: [String: EpisodeMetadata] = [:]
-    init(session: URLSession = URLSession(configuration: .ephemeral), manifest: URL? = nil) { self.session = session; self.manifest = manifest }
+    init(session: URLSession = URLSession(configuration: .ephemeral), manifest: URL? = nil) { self.session = session; self.manifest = manifest; self.episodeGuide = EpisodeGuide(session: session); self.subtitleAddons = SubtitleAddons(session: session) }
 
     func catalog(_ command: CatalogRequest, fields: [String: String] = [:], forceRefresh: Bool = false) async throws -> [Anime] {
         if command == .getAnimeWithDays { return try await airing() }
@@ -40,8 +43,8 @@ actor CatalogAPI {
           }
         }
         """
-        var vars: [String: Any] = ["page": page, "sort": [sort]]
-        if let search, !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vars["search"] = search }
+        var vars: [String: Any] = ["page": page, "sort": [search?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? "SEARCH_MATCH" : sort]]
+        if let search, !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { vars["search"] = search.trimmingCharacters(in: .whitespacesAndNewlines) }
         let result: Shape = try await graph(query, vars)
         return CatalogPage(items: result.Page.media.map(\.anime), hasNext: result.Page.pageInfo.hasNextPage)
     }
@@ -103,8 +106,10 @@ actor CatalogAPI {
         return result
     }
 
-    func animeDetail(id: String, forceRefresh: Bool = false) async throws -> AnimeDetail {
-        if !forceRefresh, let (date, detail) = details[id], Date().timeIntervalSince(date) < 300 { return detail }
+    func animeDetail(id: String, forceRefresh: Bool = false, includeEpisodeGuide: Bool = true) async throws -> AnimeDetail {
+        if !forceRefresh, let (date, detail) = details[id], Date().timeIntervalSince(date) < 300 {
+            return includeEpisodeGuide ? await withEpisodeGuide(detail, id: id, refresh: false) : detail
+        }
         guard let number = Int(id), number > 0 else { throw APIError.badResponse }
         struct Shape: Decodable { var Media: CatalogMedia }
         let result: Shape = try await graph("""
@@ -116,6 +121,7 @@ actor CatalogAPI {
         } }
         """, ["id": number])
         let media = result.Media
+        malIDs[id] = media.idMal
         // Metadata failure does not prevent discovery or access to known aired episodes.
         let metadata = try? await episodeMetadata(id: id, refresh: forceRefresh)
         let episodes = Self.episodes(media: media, metadata: metadata)
@@ -125,7 +131,32 @@ actor CatalogAPI {
                 studios: media.studios?.nodes.map(\.name) ?? [], nextEpisode: media.nextAiringEpisode?.episode,
                 nextAiringAt: media.nextAiringEpisode?.airingAt, source: "AniList · episode metadata: ani.zip"))
         details[id] = (Date(), detail)
-        return detail
+        return includeEpisodeGuide ? await withEpisodeGuide(detail, id: id, refresh: forceRefresh) : detail
+    }
+
+    func refreshEpisodeGuide(id: String, forceRefresh: Bool = false) async -> AnimeDetail? {
+        guard let detail = details[id]?.1 else { return nil }
+        return await withEpisodeGuide(detail, id: id, refresh: forceRefresh, waitForRefresh: true)
+    }
+
+    private func withEpisodeGuide(_ detail: AnimeDetail, id: String, refresh: Bool, waitForRefresh: Bool = false) async -> AnimeDetail {
+        guard let malID = malIDs[id] ?? mappings[id]?.mappings?.mal_id else { return detail }
+        let flags: [Int: EpisodeClassification]
+        if waitForRefresh {
+            flags = (try? await episodeGuide.classifications(malID: malID, refresh: refresh)) ?? [:]
+        } else {
+            flags = await episodeGuide.cachedClassifications(malID: malID)
+            // Guide outages must not delay opening a series, starting playback or loading a plan.
+            Task {
+                if let updated = try? await episodeGuide.classifications(malID: malID, refresh: refresh), let current = details[id]?.1 {
+                    var value = current; value.episodes = value.episodes.applying(updated); details[id] = (Date(), value)
+                }
+            }
+        }
+        var enriched = detail
+        enriched.episodes = detail.episodes.applying(flags)
+        details[id] = (Date(), enriched)
+        return enriched
     }
 
     static func episodes(media: CatalogMedia, metadata: EpisodeMetadata?, now: Date = Date()) -> [Episode] {
@@ -178,6 +209,13 @@ actor CatalogAPI {
         return try await AIOStreamsClient(session: session).streams(videoID: identity, manifest: manifest)
     }
 
+    func subtitleSources(epID: String, source: StreamCandidate?, manifest: URL? = nil, language: String = PlaybackPreferences.subtitleLanguage()) async throws -> [StreamSubtitle] {
+        guard let key = EpisodeKey(epID) else { throw APIError.badResponse }
+        let mapping = try await episodeMetadata(id: String(key.mediaID))
+        return try await subtitleAddons.subtitles(key: key, mapping: mapping, source: source,
+            manifest: manifest ?? SubtitleAddonCredentials.manifest, language: language)
+    }
+
     func playback(epID: String, quality: String) async throws -> PlaybackSource {
         let sources = try await playbackSources(epID: epID)
         guard let source = sources.first(where: { $0.headers.isEmpty }) else { throw APIError.emptyPlayback }
@@ -189,7 +227,8 @@ actor CatalogAPI {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
-        let (data, response) = try await session.data(for: request)
+        request.timeoutInterval = 20
+        let (data, response) = try await ReadRequest.data(for: request, session: session)
         try Self.validate(response)
         let envelope = try JSONDecoder().decode(CatalogEnvelope<T>.self, from: data)
         if let message = envelope.errors?.first?.message { throw APIError.message(message) }

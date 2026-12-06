@@ -4,12 +4,7 @@ struct DiscoverView: View {
     @EnvironmentObject private var model: AppModel
     @State private var query = ""
     @State private var selectedStatus = "All"
-    @State private var items: [Anime] = []
-    @State private var page = 0
-    @State private var hasNext = true
-    @State private var loading = false
-    @State private var error: String?
-    @State private var generation = UUID()
+    @StateObject private var search = DiscoverSearch()
 
     var body: some View {
         NavigationStack {
@@ -18,11 +13,11 @@ struct DiscoverView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         statusPicker
-                        if loading && items.isEmpty {
+                        if search.loading && search.items.isEmpty {
                             ProgressView("Gathering anime…").frame(maxWidth: .infinity).padding(.top, 100)
-                        } else if let error {
+                        } else if let error = search.error {
                             Text(error).foregroundStyle(CloudTheme.muted)
-                            Button("Try again") { Task { await load(reset: items.isEmpty) } }.frame(minHeight: 44)
+                            Button("Try again") { Task { await retry() } }.frame(minHeight: 44)
                         } else if filtered.isEmpty {
                             EmptyCloud(title: "No anime found", detail: "Try a title, or a different status.", systemImage: "magnifyingglass").frame(height: 360)
                         }
@@ -32,13 +27,13 @@ struct DiscoverView: View {
                                     .buttonStyle(.plain).libraryQuickAdd(anime: anime, store: model.library)
                             }
                         }
-                        if hasNext && !items.isEmpty {
-                            Button { Task { await load(reset: false) } } label: {
-                                if loading { ProgressView() } else { Text("Load more") }
-                            }.frame(maxWidth: .infinity, minHeight: 48).disabled(loading)
+                        if search.hasNext && !search.items.isEmpty {
+                            Button { Task { await search.loadMore(api: model.api); model.library.hydrate(with: search.items) } } label: {
+                                if search.loading { ProgressView() } else { Text("Load more") }
+                            }.frame(maxWidth: .infinity, minHeight: 48).disabled(search.loading)
                         }
                     }.padding(.horizontal, 18).padding(.bottom, 110)
-                }.refreshable { await load(reset: true) }
+                }.refreshable { await refresh() }
             }
             .navigationTitle("Discover")
             .toolbar { ToolbarItem(placement: .topBarTrailing) {
@@ -46,32 +41,23 @@ struct DiscoverView: View {
             } }
             .searchable(text: $query, prompt: "Search AniList")
             .task(id: query) {
-                generation = UUID(); loading = false
-                do { try await Task.sleep(for: .milliseconds(query.isEmpty ? 0 : 350)); try Task.checkCancellation(); await load(reset: true) }
-                catch { }
+                await search.search(query, api: model.api)
+                model.library.hydrate(with: search.items)
             }
             .navigationDestination(for: Anime.self) { AnimeDetailView(anime: $0, library: model.library) }
         }
     }
 
-    private func load(reset: Bool) async {
-        guard !loading else { return }
-        let token = generation; let search = query
-        loading = true; error = nil
-        defer { if token == generation { loading = false } }
-        do {
-            let result = try await model.api.discover(page: reset ? 1 : page + 1, search: search)
-            guard token == generation, !Task.isCancelled else { return }
-            let combined = (reset ? [] : items) + result.items
-            var seen: Set<String> = []
-            items = combined.filter { seen.insert($0.id).inserted }
-            page = reset ? 1 : page + 1; hasNext = result.hasNext
-            model.library.hydrate(with: items)
-        } catch is CancellationError { }
-        catch { if token == generation { self.error = "AniList could not be reached. Pull to retry." } }
+    private func refresh() async {
+        await search.search(query, api: model.api, debounce: false)
+        model.library.hydrate(with: search.items)
+    }
+    private func retry() async {
+        if search.items.isEmpty { await refresh() }
+        else { await search.loadMore(api: model.api) }
     }
     private var filtered: [Anime] {
-        items.filter { selectedStatus == "All" || (selectedStatus == "Completed" ? $0.isCompleted : $0.status == "Ongoing") }
+        search.items.filter { selectedStatus == "All" || (selectedStatus == "Completed" ? $0.isCompleted : $0.status == "Ongoing") }
     }
     private var statusPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 9) {

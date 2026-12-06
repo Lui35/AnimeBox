@@ -428,17 +428,36 @@ class WarmBusy(ValueError):
     pass
 
 
+def audio_cache_suffix(index, language='ja'):
+    return f':audio:auto:{language}' if index == -1 else (f':audio:{index}' if index else '')
+
+
+def preferred_audio_index(streams, language):
+    aliases = {'ja': {'ja', 'jpn', 'jp'}, 'en': {'en', 'eng'}, 'ar': {'ar', 'ara'}}
+    names = {'ja': ('japanese', '日本語'), 'en': ('english',), 'ar': ('arabic', 'العربية')}
+    candidates = []
+    for index, stream in enumerate(streams):
+        tags = stream.get('tags', {})
+        code = tags.get('language', '').lower().split('-')[0]
+        title = tags.get('title', '').lower()
+        if code in aliases.get(language, {language}) or (not code or code == 'und') and any(name in title for name in names.get(language, ())):
+            candidates.append((bool(stream.get('disposition', {}).get('comment') or 'commentary' in title), index))
+    if candidates: return min(candidates)[1]
+    return next((index for index, stream in enumerate(streams) if stream.get('disposition', {}).get('default')), 0)
+
+
 class Session:
-    def __init__(self, app, source_url, episode=None, resolution=1080, digest=None, playback=None, preloading=False, audio_index=0):
+    def __init__(self, app, source_url, episode=None, resolution=1080, digest=None, playback=None, preloading=False, audio_index=-1, audio_language='ja'):
         self.app = app
         self.episode = episode
         self.audio_index = audio_index
+        self.audio_language = audio_language
         self.audio_tracks = []
         self.subtitle_tracks = []
         self.preloading = preloading
         self.resolution = resolution
         self.digest = digest
-        identity = (episode or source_url) + ':' + str(resolution) + ':aahq-v1:' + str(app.software) + (f':audio:{audio_index}' if audio_index else '')
+        identity = (episode or source_url) + ':' + str(resolution) + ':aahq-v1:' + str(app.software) + audio_cache_suffix(audio_index, audio_language)
         cache_id = hashlib.sha256(identity.encode()).hexdigest()
         self.id = hashlib.sha256((identity + ":" + playback).encode()).hexdigest() if playback else cache_id
         self.directory = app.library / cache_id
@@ -764,15 +783,16 @@ class Session:
             duration = self.duration
         if math.isfinite(duration) and 0 < duration <= self.duration + 1:
             self.duration = duration
-        self.audio_tracks = [{'index': i, 'name': stream.get('tags', {}).get('title') or stream.get('tags', {}).get('language') or f'Audio {i + 1}'}
+        self.audio_tracks = [{'index': i, 'language': stream.get('tags', {}).get('language'), 'name': stream.get('tags', {}).get('title') or stream.get('tags', {}).get('language') or f'Audio {i + 1}'}
                              for i, stream in enumerate(s for s in streams if s['codec_type'] == 'audio')]
-        self.subtitle_tracks = [{'index': i, 'name': stream.get('tags', {}).get('title') or stream.get('tags', {}).get('language') or f'Subtitle {i + 1}'}
+        self.subtitle_tracks = [{'index': i, 'language': stream.get('tags', {}).get('language'), 'name': stream.get('tags', {}).get('title') or stream.get('tags', {}).get('language') or f'Subtitle {i + 1}'}
                                 for i, stream in enumerate(s for s in streams if s['codec_type'] == 'subtitle')
                                 if stream.get('codec_name') in ('subrip', 'ass', 'ssa', 'webvtt', 'mov_text')]
         audio = self.stream_directory / 'audio'
+        audio_streams = [stream for stream in streams if stream['codec_type'] == 'audio']
+        if self.audio_index == -1: self.audio_index = preferred_audio_index(audio_streams, self.audio_language)
         if (audio / 'index.m3u8').exists():
             return
-        audio_streams = [stream for stream in streams if stream['codec_type'] == 'audio']
         if audio_streams and self.audio_index >= len(audio_streams):
             raise ValueError('The selected audio track is unavailable.')
         audio_stream = audio_streams[self.audio_index] if audio_streams else None
@@ -1158,7 +1178,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         app = self.server.app
         if self.path == '/v1/status':
-            self.reply(200, {'name': socket.gethostname(), 'mode': 'software-test' if app.software else 'nvidia-anime4k', 'version': 1, 'apiVersion': 2, 'trackSelection': True, 'preset': 'A+A HQ', 'cancellableExports': True, 'isolatedPlayback': True, 'persistentPairing': True, 'temporaryCache': True, 'cacheIdleSeconds': SESSION_TTL, 'prefetchSections': PREFETCH_SECTIONS, 'nextEpisodePreload': True, 'introSeekPreparation': True, 'outputResolutions': list(OUTPUT_PROFILES), 'connectionBenchmark': True, 'renderBenchmarks': app.render_benchmarks, 'homeAddress': app.home_address})
+            self.reply(200, {'name': socket.gethostname(), 'mode': 'software-test' if app.software else 'nvidia-anime4k', 'version': 1, 'apiVersion': 2, 'trackSelection': True, 'preferredAudioLanguage': True, 'preset': 'A+A HQ', 'cancellableExports': True, 'isolatedPlayback': True, 'persistentPairing': True, 'temporaryCache': True, 'cacheIdleSeconds': SESSION_TTL, 'prefetchSections': PREFETCH_SECTIONS, 'nextEpisodePreload': True, 'introSeekPreparation': True, 'outputResolutions': list(OUTPUT_PROFILES), 'connectionBenchmark': True, 'renderBenchmarks': app.render_benchmarks, 'homeAddress': app.home_address})
             return
         benchmark = re.fullmatch(r'/v1/benchmark/bytes/([0-9]{1,8})', self.path)
         if benchmark:
@@ -1218,7 +1238,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {'id': session.id, 'status': session.status, 'error': session.error, 'duration': session.duration, 'segmentSeconds': session.segment_seconds, 'exportStatus': session.export_status,
                                  'exportProgress': session.export_progress, 'exportError': session.export_error, 'stage': session.stage,
                                  'downloadBytes': session.download_bytes, 'downloadTotal': session.download_total,
-                                 'audioTracks': session.audio_tracks, 'subtitleTracks': session.subtitle_tracks})
+                                 'audioTracks': session.audio_tracks, 'subtitleTracks': session.subtitle_tracks, 'selectedAudioIndex': session.audio_index})
             elif session.status != 'ready':
                 self.reply(409, {'error': session.error or 'Episode is still preparing.'})
             elif match[2] == 'enhanced.mp4':
@@ -1317,8 +1337,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(source, str):
                 raise ValueError('Invalid source.')
             resolution = int(body.get('resolution', '1080'))
-            audio_index = int(body.get('audioTrack', '0'))
-            if not 0 <= audio_index <= 31:
+            audio_index = int(body.get('audioTrack', '-1'))
+            audio_language = body.get('audioLanguage', 'ja')
+            if not isinstance(audio_language, str) or not re.fullmatch(r'[a-z]{2,3}|auto', audio_language): raise ValueError('Invalid audio language.')
+            if not -1 <= audio_index <= 31:
                 raise ValueError('Invalid audio track index.')
             episode = body.get('episode')
             digest = body.get('sha256')
@@ -1337,7 +1359,7 @@ class Handler(BaseHTTPRequestHandler):
                 public_source(source)
             elif not episode:
                 raise ValueError('A cached episode needs its ID.')
-            identity = (episode or source) + ':' + str(resolution) + ':aahq-v1:' + str(self.server.app.software) + (f':audio:{audio_index}' if audio_index else '')
+            identity = (episode or source) + ':' + str(resolution) + ':aahq-v1:' + str(self.server.app.software) + audio_cache_suffix(audio_index, audio_language)
             cache_id = hashlib.sha256(identity.encode()).hexdigest()
             session_id = hashlib.sha256((identity + ':' + playback).encode()).hexdigest() if playback else cache_id
             with self.server.app.lock:
@@ -1355,7 +1377,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     if warm:
                         warm.stop()
-                    app.preloaded = Session(app, source, episode, resolution, preloading=True, audio_index=audio_index)
+                    app.preloaded = Session(app, source, episode, resolution, preloading=True, audio_index=audio_index, audio_language=audio_language)
                     LOGGER.info('[%s] Preparing next episode metadata (8 MiB limit; no GPU render).', app.preloaded.id[:8])
                     self.reply(202, {'status': 'preparing'})
                     return
@@ -1384,7 +1406,7 @@ class Handler(BaseHTTPRequestHandler):
                     if warm:
                         warm.stop()
                         app.preloaded = None
-                    session = Session(app, source, episode, resolution, digest, playback, audio_index=audio_index)
+                    session = Session(app, source, episode, resolution, digest, playback, audio_index=audio_index, audio_language=audio_language)
                 app.session = session
             self.reply(201, {'id': session.id, 'status': session.status})
         except (ValueError, KeyError, TypeError, OSError) as error:

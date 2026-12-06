@@ -325,7 +325,9 @@ final class HomePCTests: XCTestCase {
         XCTAssertTrue(playable)
         let duration = try await asset.load(.duration).seconds
         XCTAssertEqual(duration, 18, accuracy: 0.1)
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        let player = AVPlayer()
+        PlaybackTestClock.configure(player)
+        player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
         // Match the app: resume before waiting for AVPlayerItem readiness.
         let forwardSeek = await player.seek(to: CMTime(seconds: 10, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -369,6 +371,7 @@ final class HomePCTests: XCTestCase {
         let nextDuration = try await nextAsset.load(.duration).seconds
         XCTAssertEqual(nextDuration, duration, accuracy: 0.01)
         let nextPlayer = AVPlayer(playerItem: AVPlayerItem(asset: nextAsset))
+        PlaybackTestClock.configure(nextPlayer)
         defer { nextPlayer.pause(); nextPlayer.replaceCurrentItem(with: nil) }
         nextPlayer.play()
         for _ in 0..<150 {
@@ -384,6 +387,27 @@ final class HomePCTests: XCTestCase {
         }
         XCTAssertGreaterThan(nextPlayer.currentTime().seconds, 12.2, "The same-duration next episode must prepare its own intro skip without closing the player sheet.")
     }
+    @MainActor
+    func testPCPreferredLanguageAndArabicCaptionsIfFixtureRunning() async throws {
+        let fixtureURL = URL(string: "http://127.0.0.1:47990/pairing")!
+        guard let data = try? await URLSession.shared.data(from: fixtureURL).0,
+              let fixture = try? JSONDecoder().decode([String: String].self, from: data),
+              fixture["expectedAudioIndex"] == "1", let link = fixture["link"] else {
+            throw XCTSkip("Language-default companion fixture is not running")
+        }
+        let pairing = try HomePCPairing(link: link)
+        let source = URL(string: "https://example.invalid/sample.mp4")!
+        let playback = try await HomePCPlayback.create(source: source, pairing: pairing, episodeID: "language-defaults", audioLanguage: "ja")
+        defer { playback.stop() }
+        _ = try await playback.prepare()
+        let info = try await playback.tracks()
+        XCTAssertEqual(info.selectedAudioIndex, 1, "English is the file default; the companion must choose Japanese")
+        let subtitle = try XCTUnwrap(info.subtitleTracks?.first { TrackLanguage.matches($0.language, name: $0.name, preferred: "ar") })
+        let cached = try await playback.subtitle(index: subtitle.index, episodeID: "fixture:pc-arabic", name: subtitle.name, language: subtitle.language)
+        XCTAssertTrue(cached.cues.contains { $0.text.contains("ترجمة") })
+        XCTAssertTrue(TrackLanguage.matches(cached.language, preferred: "ar"))
+    }
+
     @MainActor
     func testEnhancedCopyPreservesOriginalAndSurvivesReload() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -446,7 +470,9 @@ final class HomePCTests: XCTestCase {
         XCTAssertTrue(playable)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 6
-        let player = AVPlayer(playerItem: item)
+        let player = AVPlayer()
+        PlaybackTestClock.configure(player)
+        player.replaceCurrentItem(with: item)
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
         for position in [632.0, 310.0, 632.0, duration - 180, duration - 12] {
             let sought = await player.seek(to: CMTime(seconds: position, preferredTimescale: 600),
@@ -508,7 +534,9 @@ final class HomePCTests: XCTestCase {
         }
         let item = AVPlayerItem(url: fixture.url)
         item.preferredForwardBufferDuration = 6
-        let player = AVPlayer(playerItem: item)
+        let player = AVPlayer()
+        PlaybackTestClock.configure(player)
+        player.replaceCurrentItem(with: item)
         defer { player.pause(); player.replaceCurrentItem(with: nil) }
         for position in [0.0, 8.0, fixture.duration - 10] {
             let sought = await player.seek(to: CMTime(seconds: position, preferredTimescale: 600),

@@ -17,7 +17,7 @@ struct MissingEpisodeDownloadRow: View {
                     .frame(width: compact ? 36 : 120, height: compact ? 50 : 72)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(episode.name).font(compact ? .subheadline.weight(.semibold) : .headline)
+                    Text(episode.displayTitle).font(compact ? .subheadline.weight(.semibold) : .headline)
                     Text(episode.isFiller ? "Not downloaded · Filler" : "Not downloaded")
                         .font(.caption).foregroundStyle(CloudTheme.muted)
                 }

@@ -581,7 +581,7 @@ class CompanionTests(unittest.TestCase):
                 self.assertEqual(request(path + '/999.ts')[0], 422)
                 # Preparing the next episode never replaces the currently watched session.
                 warm_episode = 'next-preload-fixture'
-                warm_identity = warm_episode + ':1080:aahq-v1:True'
+                warm_identity = warm_episode + ':1080:aahq-v1:True' + pc.audio_cache_suffix(-1, 'ja')
                 warm_directory = app.library / hashlib.sha256(warm_identity.encode()).hexdigest()
                 warm_directory.mkdir()
                 shutil.copyfile(fixture, warm_directory / 'source.mp4')
@@ -815,3 +815,18 @@ class MatroskaInputTests(unittest.TestCase):
             target = Path(temporary) / 'captions.vtt'
             subprocess.run(['ffmpeg', '-v', 'error', *pc.input_options(source), '-map', '0:s:0', '-c:s', 'webvtt', str(target)], capture_output=True, check=True)
             self.assertIn('Prototype subtitle', target.read_text())
+
+
+class AudioPreferenceTests(unittest.TestCase):
+    def test_japanese_first_with_english_default_and_commentary(self):
+        streams = [
+            {'tags': {'language': 'eng'}, 'disposition': {'default': 1}},
+            {'tags': {'language': 'jpn', 'title': 'Japanese Commentary'}, 'disposition': {'comment': 1}},
+            {'tags': {'language': 'ja', 'title': 'Original audio'}}
+        ]
+        self.assertEqual(pc.preferred_audio_index(streams, 'ja'), 2)
+        self.assertEqual(pc.preferred_audio_index(streams, 'en'), 0)
+        self.assertEqual(pc.preferred_audio_index(streams, 'ar'), 0)
+        self.assertNotEqual(pc.audio_cache_suffix(-1, 'ja'), pc.audio_cache_suffix(-1, 'en'))
+        self.assertNotEqual(pc.audio_cache_suffix(-1, 'ja'), pc.audio_cache_suffix(0))
+        self.assertEqual(pc.audio_cache_suffix(0), '')

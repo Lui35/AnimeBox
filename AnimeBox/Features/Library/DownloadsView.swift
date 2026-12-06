@@ -158,7 +158,7 @@ struct DownloadSelectionView: View {
                 Image(systemName: selectable ? (selected.contains(episode.id) ? "checkmark.circle.fill" : "circle") : (status == .ready ? "checkmark.circle.fill" : "arrow.down.circle"))
                     .font(.title2).foregroundStyle(CloudTheme.cyan).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(episode.name).font(.subheadline.weight(.semibold))
+                    Text(episode.displayTitle).font(.subheadline.weight(.semibold))
                     HStack(spacing: 10) {
                         if episode.isFiller { Label("Filler", systemImage: "sparkles").foregroundStyle(.orange) }
                         if watched { Label("Watched", systemImage: "eye.fill").foregroundStyle(CloudTheme.muted) }
