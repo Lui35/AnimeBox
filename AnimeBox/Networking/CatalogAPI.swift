@@ -229,7 +229,7 @@ actor CatalogAPI {
             for provider in providers {
                 group.addTask {
                     do {
-                        let rows = try await client.subtitles(key: key, mapping: mapping, source: prepared, manifest: provider.manifest, language: language)
+                        let rows = try await client.subtitles(key: key, mapping: mapping, source: prepared, manifest: provider.manifest, language: language, sourcePrepared: true)
                         let tracks = rows.map { row -> StreamSubtitle in
                             var row = row; row.providerID = provider.id; row.providerName = provider.name; return row
                         }

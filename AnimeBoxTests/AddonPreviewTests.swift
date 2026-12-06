@@ -59,6 +59,14 @@ final class AddonPreviewTests: XCTestCase {
         XCTAssertTrue(recorder.failed.contains("failed"))
         XCTAssertEqual(rows.count, 2)
     }
+    func testUnsupportedFileRangesAreAttemptedOnceAcrossProviders() async throws {
+        let recorder = ProviderRecorder(), api = api(recorder: recorder)
+        let providers = ["fast", "slow"].map { SubtitleProvider(id: $0, name: $0, manifest: URL(string: "https://\($0).example/manifest.json")!) }
+        let source = StreamCandidate(url: URL(string: "https://media.example/video.mkv")!, title: "", subtitles: [], headers: [:], filename: "Show E50.mkv")
+        let rows = try await api.subtitleSearch(epID: "anilist:97940:50", source: source, language: "ar", providers: providers)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(recorder.mediaRequests, 1, "Unsupported ranges must fall back once, without each provider repeating the video request")
+    }
     func testDualIdentifierProvidersUseVerifiedIMDbAndDecodeReleaseAliases() async throws {
         let recorder = ProviderRecorder(), api = api(recorder: recorder)
         let providers = [SubtitleProvider(id: "plus", name: "OpenSubtitles v3+", manifest: URL(string: "https://aliases.example/manifest.json")!)]
@@ -127,11 +135,12 @@ final class AddonPreviewTests: XCTestCase {
 private final class ProviderRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var _events: [String] = [], _failed: [String] = []
-    private var _requests = 0
+    private var _requests = 0, _mediaRequests = 0
     var events: [String] { lock.lock(); defer { lock.unlock() }; return _events }
     var failed: [String] { lock.lock(); defer { lock.unlock() }; return _failed }
     var requests: Int { lock.lock(); defer { lock.unlock() }; return _requests }
-    func request() { lock.lock(); _requests += 1; lock.unlock() }
+    var mediaRequests: Int { lock.lock(); defer { lock.unlock() }; return _mediaRequests }
+    func request(isMedia: Bool) { lock.lock(); _requests += 1; if isMedia { _mediaRequests += 1 }; lock.unlock() }
     func receive(_ value: SubtitleProviderResult) { lock.lock(); _events.append(value.id); if value.failed { _failed.append(value.id) }; lock.unlock() }
 }
 private final class ProviderFixture: URLProtocol {
@@ -140,10 +149,11 @@ private final class ProviderFixture: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Self.recorder?.request()
+        Self.recorder?.request(isMedia: request.url?.host == "media.example")
         let url = request.url!, host = url.host!
         let text: String, status: Int
-        if host == "api.ani.zip" { status = 200; text = #"{"mappings":{"anilist_id":97940,"kitsu_id":13209}}"# }
+        if host == "media.example" { status = 200; text = "{}" }
+        else if host == "api.ani.zip" { status = 200; text = #"{"mappings":{"anilist_id":97940,"kitsu_id":13209}}"# }
         else if host == "anime-kitsu.strem.fun" {
             status = 200; text = #"{"meta":{"id":"kitsu:13209","imdb_id":"tt7441658","videos":[{"id":"kitsu:13209:50","imdbSeason":1,"imdbEpisode":50}]}}"#
         }

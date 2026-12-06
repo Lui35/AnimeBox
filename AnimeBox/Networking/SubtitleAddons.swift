@@ -40,7 +40,7 @@ actor SubtitleAddons {
     }
     func validate(_ url: URL) async throws { _ = try await manifest(url) }
 
-    func subtitles(key: EpisodeKey, mapping: EpisodeMetadata, source: StreamCandidate?, manifest url: URL, language: String) async throws -> [StreamSubtitle] {
+    func subtitles(key: EpisodeKey, mapping: EpisodeMetadata, source inputSource: StreamCandidate?, manifest url: URL, language: String, sourcePrepared: Bool = false) async throws -> [StreamSubtitle] {
         guard mapping.mappings?.anilist_id == key.mediaID, let kitsuID = mapping.mappings?.kitsu_id else {
             throw APIError.message("No verified subtitle episode mapping is available for this series.")
         }
@@ -75,7 +75,8 @@ actor SubtitleAddons {
         } else if supportsKitsu { videoID = kitsuVideoID }
         else { throw APIError.message("This subtitle addon does not support the episode’s identifier.") }
         let imdbParts = videoID.hasPrefix("tt") ? videoID.split(separator: ":").compactMap { Int($0) } : []
-        let source = try await preparedSource(source)
+        let source: StreamCandidate?
+        if sourcePrepared { source = inputSource } else { source = try await preparedSource(inputSource) }
         let endpoint = Self.subtitleURL(manifest: url, videoID: videoID, source: source)
         struct Shape: Decodable {
             struct Row: Decodable {
