@@ -656,7 +656,6 @@ struct PlayerSheet: View {
     @State private var sources: [StreamCandidate] = []
     @State private var selectedSource: StreamCandidate?
     @State private var forceStream = false
-    @State private var sourceAttempt: String?
     @State private var homePCSession: HomePCPlayback?
     @State private var usesHomePC = false
     @State private var bypassHomePC = false
@@ -728,39 +727,13 @@ struct PlayerSheet: View {
                         }
                     }
                 }
-                else if let error {
-                    VStack(spacing: 18) {
-                        EmptyCloud(title: "Playback unavailable", detail: error, systemImage: "exclamationmark.triangle")
-                        Button("Try Again", systemImage: "arrow.clockwise", action: retryPlayback)
-                            .buttonStyle(.borderedProminent)
-                            .tint(CloudTheme.violet)
-                        if usesHomePC {
-                            Button("Continue original video", action: continueOriginalPlayback)
-                                .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(24)
-                }
-                else {
-                    VStack(spacing: 14) {
-                        ProgressView()
-                        Text(usesHomePC ? preparationMessage : (sourceAttempt ?? (progressStore.progress(for: episode.id) == nil ? "Preparing playback…" : "Preparing your resume point…")))
-                            .font(.subheadline).foregroundStyle(.white.opacity(0.7))
-                        if usesHomePC {
-                            Text("Your PC uses Anime4K A+A HQ. PC files stay for 15 idle minutes after you leave.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Button("Continue original video", action: continueOriginalPlayback)
-                                .buttonStyle(.bordered)
-                        }
-                    }
+                else if !isFullscreen {
+                    episodePage(nil)
                 }
             }
             .navigationTitle(episode.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .overlay(alignment: .top) {
-                if !isFullscreen && (player == nil || anime4KBenchmark.isRunning) { playerHeader }
-            }
             .interactiveDismissDisabled()
             .onAppear {
                 isPlayerVisible = true
@@ -866,47 +839,139 @@ struct PlayerSheet: View {
         }
     }
 
-    private func episodePage(_ player: AVPlayer) -> some View {
+    private func episodePage(_ player: AVPlayer?) -> some View {
         ScrollView {
             VStack(spacing: 12) {
                 playerHeader
-                PlaybackSurface(player: player, mode: anime4KMode, pictureInPicture: pictureInPicture)
-                    .overlay { SubtitleOverlay(tracks: tracks, controlsVisible: false) }
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .frame(maxWidth: 760)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Episode video")
-                    .accessibilityIdentifier("episode-video")
-                PlaybackControls(
-                    player: player, assetDuration: assetDuration, areVisible: true, onInteraction: { _ in },
-                    isFullscreen: false, toggleFullscreen: enterFullscreen,
-                    onOpenPanel: { inspectorTab = $0 }, inline: true
-                ) {
-                    HStack(alignment: .bottom, spacing: 16) {
-                        if introSkipEnabled, let introSkip {
-                            IntroSkipButton(player: player, interval: introSkip)
-                        }
-                        Spacer(minLength: 16)
-                        if !showingUpNext, let immediateNextEpisode {
-                            NextEpisodeButton(
-                                player: player, episode: immediateNextEpisode, preferredEpisode: nextEpisode,
-                                alternateEpisode: alternateNextEpisode,
-                                skippingFillers: watchPlanBoundary == nil && skipFillerEpisodes,
-                                playAlternate: playAlternateNextEpisode, assetDuration: assetDuration,
-                                leadTime: nextEpisodeLeadTime, outro: outroSkip, isEpisodeComplete: false,
-                                action: playNextEpisode
-                            )
-                        }
+                Group {
+                    if let player {
+                        PlaybackSurface(player: player, mode: anime4KMode, pictureInPicture: pictureInPicture)
+                            .overlay { SubtitleOverlay(tracks: tracks, controlsVisible: false) }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Episode video")
+                            .accessibilityIdentifier("episode-video")
+                    } else {
+                        playerPlaceholder
                     }
                 }
-                .id(ObjectIdentifier(player))
-                if showingUpNext { upNextPanel }
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .frame(maxWidth: 760)
+
+                if let player {
+                    PlaybackControls(
+                        player: player, assetDuration: assetDuration, areVisible: true, onInteraction: { _ in },
+                        isFullscreen: false, toggleFullscreen: enterFullscreen,
+                        onOpenPanel: { inspectorTab = $0 }, inline: true
+                    ) {
+                        HStack(alignment: .bottom, spacing: 16) {
+                            if introSkipEnabled, let introSkip {
+                                IntroSkipButton(player: player, interval: introSkip)
+                            }
+                            Spacer(minLength: 16)
+                            if !showingUpNext, let immediateNextEpisode {
+                                NextEpisodeButton(
+                                    player: player, episode: immediateNextEpisode, preferredEpisode: nextEpisode,
+                                    alternateEpisode: alternateNextEpisode,
+                                    skippingFillers: watchPlanBoundary == nil && skipFillerEpisodes,
+                                    playAlternate: playAlternateNextEpisode, assetDuration: assetDuration,
+                                    leadTime: nextEpisodeLeadTime, outro: outroSkip, isEpisodeComplete: false,
+                                    action: playNextEpisode
+                                )
+                            }
+                        }
+                    }
+                    .id(ObjectIdentifier(player))
+                    if showingUpNext { upNextPanel }
+                } else {
+                    placeholderControls
+                }
             }
             .padding(.bottom, 16)
             .frame(maxWidth: 820)
             .frame(maxWidth: .infinity)
         }
         .background(CloudTheme.ink)
+    }
+
+    private var playerPlaceholder: some View {
+        CloudTheme.panel.overlay {
+            if let error {
+                VStack(spacing: 8) {
+                    Label("Playback unavailable", systemImage: "exclamationmark.triangle")
+                        .font(.subheadline.weight(.semibold))
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(CloudTheme.muted)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                    Button("Try Again", action: retryPlayback)
+                        .frame(minHeight: 44)
+                }
+                .padding(12)
+                .accessibilityIdentifier("episode-player-error")
+            } else {
+                VStack(spacing: 12) {
+                    ProgressView().tint(CloudTheme.cyan)
+                    Text(usesHomePC ? preparationMessage : selectedSource == nil ? "Preparing playback…" : "Opening selected source…")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CloudTheme.muted)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(12)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("episode-player-loading")
+            }
+        }
+    }
+
+    private var placeholderControls: some View {
+        VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Capsule().fill(.white.opacity(0.13)).frame(height: 4)
+                Text("0:00").font(.caption.monospacedDigit()).foregroundStyle(CloudTheme.muted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
+            .accessibilityHidden(true)
+            HStack(spacing: 24) {
+                placeholderTransport("gobackward.15", size: 56)
+                placeholderTransport("play.fill", size: 76)
+                placeholderTransport("goforward.15", size: 56)
+            }
+            .accessibilityHidden(true)
+            PlaybackPanelLauncher(onSelect: { _ in })
+                .disabled(true)
+                .opacity(0.56)
+            if !sources.isEmpty {
+                playbackSourceMenu
+                    .frame(minHeight: 44)
+            }
+            if usesHomePC {
+                Button("Continue original video", action: continueOriginalPlayback)
+                    .frame(minHeight: 44)
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func placeholderTransport(_ icon: String, size: CGFloat) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: size * 0.43, weight: .medium))
+            .frame(width: size, height: size)
+            .foregroundStyle(CloudTheme.muted)
+            .background(.black.opacity(0.45), in: Circle())
+    }
+
+    private var playbackSourceMenu: some View {
+        Menu("Playback source") {
+            ForEach(sources) { source in
+                Button(source.title.isEmpty ? "Direct video" : source.title) {
+                    selectPlaybackSource(source)
+                }
+            }
+        }
     }
 
     private var anime4KMode: Anime4KPlaybackMode {
@@ -940,15 +1005,7 @@ struct PlayerSheet: View {
     private var playbackSettingsMenu: some View {
         Menu {
             PlaybackTrackMenus(tracks: tracks, findSubtitles: { startSubtitleLookup(force: true) })
-            if !sources.isEmpty {
-                Menu("Playback source") {
-                    ForEach(sources) { source in
-                        Button(source.title.isEmpty ? "Direct video" : source.title) {
-                            selectPlaybackSource(source)
-                        }
-                    }
-                }
-            }
+            if !sources.isEmpty { playbackSourceMenu }
             if usesHomePC {
                 Menu("PC audio") {
                     ForEach(pcAudioTracks) { track in
@@ -1054,6 +1111,7 @@ struct PlayerSheet: View {
     }
 
     private func selectPlaybackSource(_ source: StreamCandidate) {
+        error = nil
         selectedSource = source
         pcAudioIndex = -1; pcAudioLanguage = nil
         forceStream = true
@@ -1138,7 +1196,6 @@ struct PlayerSheet: View {
     }
 
     private func retryPlayback() {
-        sources = []; selectedSource = nil
         retryToken = UUID()
     }
 
@@ -1151,7 +1208,6 @@ struct PlayerSheet: View {
         usesHomePC = false
         pcActiveAudioIndex = nil
         configureAudioSession()
-        sourceAttempt = nil
 
         do {
             var url: URL
@@ -1179,26 +1235,15 @@ struct PlayerSheet: View {
                     guard requestIsCurrent(requestID) else { return }
                     sources = resolved
                 }
-                let manual = selectedSource
-                let candidates = manual.map { [$0] } ?? Array(sources.filter { $0.headers.isEmpty }.prefix(5))
-                guard !candidates.isEmpty else {
-                    throw APIError.message("These sources require media headers. Enable proxying in AIOStreams or choose another source.")
+                guard let source = selectedSource ?? sources.first(where: { $0.headers.isEmpty }) ?? sources.first else {
+                    throw APIError.emptyPlayback
                 }
-                let prepared: OnlinePlayback
-                do {
-                    prepared = try await OnlinePlayback.prepare(candidates) { attempt in
-                        sourceAttempt = "Opening source \(attempt) of \(candidates.count)…"
-                    }
-                } catch {
-                    try Task.checkCancellation()
-                    guard manual == nil else { throw error }
-                    throw APIError.message("None of the first \(candidates.count) playback sources opened. \(playbackMessage(for: error)) Choose another release under Playback settings → Playback source.")
-                }
+                selectedSource = source
+                let prepared = try await OnlinePlayback.prepare(source)
                 guard requestIsCurrent(requestID) else { return }
-                selectedSource = prepared.source
                 matroskaPlayback = prepared.remux
                 preparedPlayer = prepared.player
-                url = prepared.source.url
+                url = source.url
             }
             guard requestIsCurrent(requestID) else { return }
             if usesHomePC, let session = homePCSession, let info = try? await session.tracks() {

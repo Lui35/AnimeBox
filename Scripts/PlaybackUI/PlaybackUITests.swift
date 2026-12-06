@@ -1,6 +1,36 @@
 import XCTest
 
 final class PlaybackUITests: XCTestCase {
+    @MainActor func testLoadingKeepsPlayerControlsVisibleAndOffersManualSourcesOnFailure() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments.append("--startup-failure-fixture")
+        app.launch()
+        let open = app.buttons["Open test episode"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: open)
+        waitForExpectations(timeout: 15)
+        open.tap()
+
+        let loading = app.descendants(matching: .any)["episode-player-loading"].firstMatch
+        XCTAssertTrue(loading.waitForExistence(timeout: 3), app.debugDescription)
+        let subtitles = app.buttons["Open subtitles panel"]
+        let audio = app.buttons["Open audio panel"]
+        XCTAssertTrue(subtitles.exists)
+        XCTAssertTrue(audio.exists)
+        XCTAssertFalse(subtitles.isEnabled)
+        XCTAssertFalse(audio.isEnabled)
+        capture(app, "Episode loading skeleton")
+
+        XCTAssertTrue(app.staticTexts["Playback unavailable"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Try Again"].exists)
+        let sources = app.buttons["Playback source"].firstMatch
+        XCTAssertTrue(sources.exists)
+        sources.tap()
+        XCTAssertTrue(app.buttons["Other release"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testSubtitleResultsTimingAndVideoPanel() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

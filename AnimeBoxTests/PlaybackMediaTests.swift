@@ -5,16 +5,16 @@ import UIKit
 @testable import AnimeBox
 
 final class PlaybackMediaTests: XCTestCase {
-    @MainActor func testUnavailableFirstSourceFallsThroughToPlayableRelease() async throws {
+    @MainActor func testOnlinePreparationOpensOnlyTheSelectedSource() async throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        do {
+            _ = try await OnlinePlayback.prepare(StreamCandidate(url: missing, title: "", subtitles: [], headers: [:]))
+            XCTFail("An unavailable release must surface an error")
+        } catch { }
+
         let good = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Tracks", withExtension: "mp4"))
-        var attempts: [Int] = []
-        let prepared = try await OnlinePlayback.prepare([missing, good].map {
-            StreamCandidate(url: $0, title: "", subtitles: [], headers: [:])
-        }) { attempts.append($0) }
+        let prepared = try await OnlinePlayback.prepare(StreamCandidate(url: good, title: "", subtitles: [], headers: [:]))
         defer { prepared.player.replaceCurrentItem(with: nil) }
-        XCTAssertEqual(attempts, [1, 2])
-        XCTAssertEqual(prepared.source.url, good)
         XCTAssertEqual(prepared.player.currentItem?.status, .readyToPlay)
     }
 
@@ -32,9 +32,9 @@ final class PlaybackMediaTests: XCTestCase {
             }
             let ready: OnlinePlayback
             do {
-                ready = try await OnlinePlayback.prepare(Array(candidates.prefix(5)))
+                ready = try await OnlinePlayback.prepare(XCTUnwrap(candidates.first))
             } catch {
-                XCTFail("Episode \(probe.episode) did not open after testing the top sources.")
+                XCTFail("Episode \(probe.episode) did not open its selected source.")
                 continue
             }
             defer { ready.player.replaceCurrentItem(with: nil) }

@@ -53,52 +53,41 @@ final class MatroskaPlayback {
     }
 }
 
-/// Keep the successful item and its remux server together when trying alternate releases.
+/// Holds a prepared native player and the loopback server it may depend on.
 @MainActor
 struct OnlinePlayback {
-    let source: StreamCandidate
     let player: AVPlayer
     let remux: MatroskaPlayback?
 
-    static func prepare(_ candidates: [StreamCandidate], onAttempt: (Int) -> Void = { _ in }) async throws -> Self {
-        var lastError: Error = APIError.emptyPlayback
-        for (index, source) in candidates.enumerated() {
-            try Task.checkCancellation()
-            onAttempt(index + 1)
-            do {
-                guard source.headers.isEmpty else {
-                    throw APIError.message("This release requires media headers. Enable proxying in AIOStreams.")
-                }
-                let remux = source.isMatroska ? try await MatroskaPlayback.prepare(source.url, openingTimeout: 20) : nil
-                let item = AVPlayerItem(asset: remux?.asset ?? AVURLAsset(url: source.url))
-                let player = AVPlayer(playerItem: item)
-                let clock = ContinuousClock()
-                // Local HLS must mux its first segment from the remote MKV before AVPlayer becomes ready.
-                let deadline = clock.now + .seconds(remux == nil ? 12 : 28)
-                while item.status == .unknown, clock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(100))
-                }
-                guard item.status == .readyToPlay else {
-                    player.replaceCurrentItem(with: nil)
-                    throw item.error ?? MatroskaPlayback.CompatibilityError.open
-                }
-                if remux == nil {
-                    let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
-                    if group?.options.isEmpty != false {
-                        let audio = try await item.asset.loadTracks(withMediaType: .audio)
-                        guard !audio.isEmpty else {
-                            player.replaceCurrentItem(with: nil)
-                            throw MatroskaPlayback.CompatibilityError.audio
-                        }
-                    }
-                }
-                try Task.checkCancellation()
-                return Self(source: source, player: player, remux: remux)
-            } catch {
-                try Task.checkCancellation()
-                lastError = error
+    static func prepare(_ source: StreamCandidate) async throws -> Self {
+        try Task.checkCancellation()
+        guard source.headers.isEmpty else {
+            throw APIError.message("This release requires media headers. Enable proxying in AIOStreams.")
+        }
+        let remux = source.isMatroska ? try await MatroskaPlayback.prepare(source.url, openingTimeout: 20) : nil
+        let item = AVPlayerItem(asset: remux?.asset ?? AVURLAsset(url: source.url))
+        let player = AVPlayer(playerItem: item)
+        var prepared = false
+        defer { if !prepared { player.replaceCurrentItem(with: nil) } }
+
+        let clock = ContinuousClock()
+        // Local HLS must mux its first segment before AVPlayer becomes ready.
+        let deadline = clock.now + .seconds(remux == nil ? 12 : 28)
+        while item.status == .unknown, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard item.status == .readyToPlay else {
+            throw item.error ?? MatroskaPlayback.CompatibilityError.open
+        }
+        if remux == nil {
+            let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+            if group?.options.isEmpty != false {
+                let audio = try await item.asset.loadTracks(withMediaType: .audio)
+                guard !audio.isEmpty else { throw MatroskaPlayback.CompatibilityError.audio }
             }
         }
-        throw lastError
+        try Task.checkCancellation()
+        prepared = true
+        return Self(player: player, remux: remux)
     }
 }

@@ -43,7 +43,11 @@ struct PlaybackFixture: View {
                 var record = EpisodeDownload(anime: anime, episode: episode, catalogPosition: 0, finalCanonEpisode: episode)
                 record.relativePath = "fixture.mp4"; record.status = .ready
                 record.sourceReleaseKey = "ui-release"
-                defaults.set(try JSONEncoder().encode([record.id: record]), forKey: "downloads.episodes")
+                if ProcessInfo.processInfo.arguments.contains("--startup-failure-fixture") {
+                    defaults.removeObject(forKey: "downloads.episodes")
+                } else {
+                    defaults.set(try JSONEncoder().encode([record.id: record]), forKey: "downloads.episodes")
+                }
                 let subtitles = [
                     CachedSubtitle(id: "ui-ar-a", language: "ar", cues: [.init(start: 0, end: 30, text: "مرحباً بكم في أنمي بوكس")], releaseKey: "ui-release", name: "Release A · Arabic", match: .filename),
                     CachedSubtitle(id: "ui-ar-b", language: "ar", cues: [.init(start: 3, end: 30, text: "هذه ترجمة الإصدار الآخر")], releaseKey: "ui-release", name: "Release B · Arabic", match: .unverified)
@@ -76,6 +80,10 @@ final class PlaybackFixtureProtocol: URLProtocol {
             text = request.url?.lastPathComponent == "manifest.json" ? #"{"resources":["subtitles"],"types":["series"],"idPrefixes":["kitsu:"]}"# : #"{"subtitles":[]}"#
         } else if request.url?.host == "api.ani.zip" {
             text = #"{"mappings":{"anilist_id":16498,"kitsu_id":7442}}"#
+        } else if request.url?.host == "fixture.invalid", ProcessInfo.processInfo.arguments.contains("--startup-failure-fixture") {
+            // Keep startup visible long enough for the test to inspect the empty player controls.
+            Thread.sleep(forTimeInterval: 3)
+            text = #"{"streams":[{"url":"https://first-source.invalid/episode.mp4","name":"Broken first release"},{"url":"https://second-source.invalid/episode.mp4","name":"Other release"}]}"#
         } else if request.url?.host == "fixture.invalid" {
             text = #"{"streams":[{"url":"https://example.invalid/sample.mp4","name":"Generated fixture"}]}"#
         } else { text = #"{"data":{"Media":{"id":16498,"idMal":16498,"title":{"english":"Fixture"}}}}"# }
