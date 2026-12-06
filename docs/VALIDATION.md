@@ -1,4 +1,14 @@
-# Validation — 5 December 2026
+# Validation — 6 December 2026
+
+## v0.2.1 browsing and playback languages
+
+- iPhone-only CI passed for app commit `ea8b399`: [workflow run](https://github.com/Lui35/AnimeBox/actions/runs/47604600443). XCTest executed 116 tests with ten optional fixtures skipped and zero failures. Includes native MP4/MKV tracks, Arabic captions reaching the shared overlay, Japanese preference, manual subtitle override protection, release-specific caching, search cancellation/stale responses/retries and explicit episode mapping.
+- Dedicated iPhone UI checks passed: Library → editor → Settings, then equal-height number-only episode rows, the filler badge, compact catch-up (under 120 points), its full page and first search for `black`. [Episodes](images/v0.2.1-episodes.png), [Home](images/v0.2.1-home.png), [catch-up](images/v0.2.1-catch-up.png) and [search](images/v0.2.1-search.png) screenshots use synthetic shelf/catalog data and placeholder artwork. No tablet or additional simulator checks were run.
+- Separately enabled live iPhone test passed against the official OpenSubtitles v3 addon: Black Clover episode 1 resolved to Arabic subtitles, downloaded a file and parsed nonempty cues. This checks provider access and parsing, not synchronization against every release. The provider may lack Arabic for other episodes.
+- Companion: 25 Python checks and two release-feed checks passed. The generated English-default/Japanese-alternate/Arabic-caption fixture passed the iPhone PC language integration check. Automatic Japanese selection, Arabic text extraction and language-specific cache identity are covered; physical Windows/NVIDIA execution remains unverified.
+- Jikan timed out during inspection. Source-attributed bundled filler snapshots cover Black Clover, Naruto, Naruto Shippuden, Bleach and One Piece immediately; live refresh is asynchronous. Pure filler is marked, mixed canon/filler stays in the story order, and missing entries remain unknown. Pagination/cache/update behavior is tested with intercepted responses.
+- This local simulator session stalled the native playback clock even for a plain AVPlayer baseline; local timing tests failed in that environment. The same app tests passed on the fresh hosted iPhone simulator, including actual native Arabic caption output. Physical device performance and long-session A/V sync remain unverified.
+- Unsigned device preview built successfully: version 0.2.1, bundle `com.alilui.animebox`, 6,187,658 bytes, SHA-256 `6621b0df9ed21d6dcabfc57c097fc395e4e16d3592aecf2a41fb6684d3e4a619`. Bundled filler metadata is present; private configuration and probe flags are absent. This preview has not been published to the release feed.
 
 ## Initial v0.1 verification
 

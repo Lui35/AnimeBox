@@ -36,7 +36,7 @@ final class InterfaceUITests: XCTestCase {
         XCTAssertEqual(first.frame.height, second.frame.height, accuracy: 1)
         XCTAssertEqual(first.frame.height, filler.frame.height, accuracy: 1)
         XCTAssertTrue(app.staticTexts["Episode 1"].exists)
-        XCTAssertTrue(app.staticTexts["Filler"].firstMatch.exists)
+        XCTAssertTrue((filler.value as? String ?? "").contains("Filler"))
         capture(app, "Episode numbers and filler badges")
         app.tabBars.buttons["Home"].tap()
         let catchUp = app.buttons["daily-catch-up"]
