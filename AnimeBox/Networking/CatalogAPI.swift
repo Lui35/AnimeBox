@@ -167,8 +167,9 @@ actor CatalogAPI {
         guard count > 0 else { return [] }
         return (1...count).reversed().map { number in
             let info = metadata?.episodes?[String(number)]
+            let title = info?.title?["en"] ?? nil
             return Episode(id: EpisodeKey(mediaID: media.id, number: number).description,
-                name: "Episode \(number)" + (info?.title?["en"].map { " · " + $0 } ?? ""),
+                name: "Episode \(number)" + (title.map { " · " + $0 } ?? ""),
                 image170: info?.image, image300: info?.image, filer: nil, enableComment: "0")
         }
     }
@@ -207,7 +208,25 @@ actor CatalogAPI {
             metadata = EpisodeMetadata(mappings: .init(anilist_id: key.mediaID, kitsu_id: nil, mal_id: mal, type: nil))
         }
         guard let identity = metadata.streamID(episode: key.number) else { throw APIError.message("No verified Kitsu or MAL mapping is available for this series.") }
-        return try await AIOStreamsClient(session: session).streams(videoID: identity, manifest: manifest)
+        let client = AIOStreamsClient(session: session)
+        let episode = metadata.episodes?[String(key.number)]
+        func compatibleIdentity(_ streams: [StreamCandidate]) -> [StreamCandidate] {
+            streams.filter {
+                SubtitleAddons.matchesEpisode($0.filename, absolute: key.number,
+                    season: episode?.seasonNumber, episode: episode?.episodeNumber, allowOtherSeasons: true)
+            }
+        }
+        do {
+            let streams = compatibleIdentity(try await client.streams(videoID: identity, manifest: manifest))
+            if !streams.isEmpty { return streams }
+        } catch APIError.emptyPlayback {
+            try Task.checkCancellation()
+        }
+        if identity.hasPrefix("kitsu:"), let mal = metadata.mappings?.mal_id {
+            let streams = compatibleIdentity(try await client.streams(videoID: "mal:\(mal):\(key.number)", manifest: manifest))
+            if !streams.isEmpty { return streams }
+        }
+        throw APIError.emptyPlayback
     }
 
     func subtitleSources(epID: String, source: StreamCandidate?, manifest: URL? = nil, language: String = PlaybackPreferences.subtitleLanguage()) async throws -> [StreamSubtitle] {

@@ -40,7 +40,7 @@ struct InterfaceFixture: View {
             HomeView(library: model.library).tabItem { Label("Home", systemImage: "house") }
             EpisodeRowsPreview(library: model.library, progress: model.playbackProgress).tabItem { Label("Episodes", systemImage: "list.bullet") }
             DiscoverView().tabItem { Label("Discover", systemImage: "magnifyingglass") }
-        }.environmentObject(model).tint(CloudTheme.amber).preferredColorScheme(.dark)
+        }.environmentObject(model).tint(CloudTheme.cyan).preferredColorScheme(.dark)
     }
 }
 

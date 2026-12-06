@@ -305,7 +305,7 @@ private struct WatchPlanStepsView: View {
                 plan.steps[index].anime = anime
             }
         }
-        .sheet(item: $playing) { step in
+        .fullScreenCover(item: $playing) { step in
             PlanPlaybackView(step: step)
         }
     }

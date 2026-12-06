@@ -40,7 +40,7 @@ struct HomeView: View {
             .onReceive(library.seenStatusChanged) { _ in
                 if playing == nil { recommendationRevision += 1 }
             }
-            .sheet(item: $playing, onDismiss: { recommendationRevision += 1 }) { playback in
+            .fullScreenCover(item: $playing, onDismiss: { recommendationRevision += 1 }) { playback in
                 PlayerSheet(
                     anime: playback.anime,
                     initialEpisode: playback.episode,

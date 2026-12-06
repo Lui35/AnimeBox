@@ -544,7 +544,7 @@ struct DownloadedAnimeView: View {
         } message: { _ in
             Text("Your watched status and resume position will stay saved.")
         }
-        .sheet(item: $selected) { record in
+        .fullScreenCover(item: $selected) { record in
             PlayerSheet(anime: anime, initialEpisode: record.episode, episodes: ready.map(\.episode),
                         library: library, progressStore: progress, downloadedPlayback: true)
         }

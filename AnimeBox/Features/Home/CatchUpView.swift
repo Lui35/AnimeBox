@@ -35,7 +35,7 @@ struct CatchUpView: View {
             .navigationDestination(for: Anime.self) { AnimeDetailView(anime: $0, library: library) }
         } label: {
             HStack(spacing: 14) {
-                Image(systemName: "calendar.badge.clock").font(.title2).foregroundStyle(CloudTheme.amber)
+                Image(systemName: "calendar.badge.clock").font(.title2).foregroundStyle(CloudTheme.cyan)
                     .frame(width: 38, height: 38).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Daily catch-up").font(.headline).foregroundStyle(.white)

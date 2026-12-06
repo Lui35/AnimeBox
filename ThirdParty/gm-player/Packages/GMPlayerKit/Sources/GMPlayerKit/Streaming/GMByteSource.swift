@@ -78,6 +78,7 @@ public final class GMFileByteSource: GMByteSource {
 public final class GMHTTPByteSource: NSObject, GMByteSource, URLSessionDataDelegate {
     private let url: URL
     private let timeout: TimeInterval
+    private var openingDeadline: Date?
     public let totalSize: Int64
 
     /// A forward read this far past what we've buffered triggers a reopen at the new
@@ -117,10 +118,11 @@ public final class GMHTTPByteSource: NSObject, GMByteSource, URLSessionDataDeleg
 
     /// Probes Content-Length with a HEAD. The streaming reads use a separate
     /// delegate-driven session created below.
-    public init?(url: URL, timeout: TimeInterval = 60) {
+    public init?(url: URL, timeout: TimeInterval = 60, openingDeadline: Date? = nil) {
         self.url = url
         self.timeout = timeout
-        let probe = Self.probeSize(url: url, timeout: timeout)
+        self.openingDeadline = openingDeadline
+        let probe = Self.probeSize(url: url, timeout: timeout, deadline: openingDeadline)
         self.totalSize = probe
         super.init()
         let cfg = URLSessionConfiguration.ephemeral
@@ -145,19 +147,21 @@ public final class GMHTTPByteSource: NSObject, GMByteSource, URLSessionDataDeleg
     /// page must NOT be mistaken for the file size (that made OPEN read a tiny garbage
     /// "file"). Retries a few times on transient failures, like mpv. Returns -1 if
     /// unknown (reads then use open-ended ranges). Bug #1958b5.
-    private static func probeSize(url: URL, timeout: TimeInterval) -> Int64 {
+    private static func probeSize(url: URL, timeout: TimeInterval, deadline: Date?) -> Int64 {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeout
         let s = URLSession(configuration: cfg)
         defer { s.finishTasksAndInvalidate() }
         let debug = ProcessInfo.processInfo.environment["GM_HTTP_DEBUG"] != nil
         for attempt in 0 ..< 4 {
-            var req = URLRequest(url: url, timeoutInterval: timeout)
+            let remaining = min(timeout, deadline?.timeIntervalSinceNow ?? timeout)
+            guard remaining > 0 else { break }
+            var req = URLRequest(url: url, timeoutInterval: remaining)
             req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
             var size: Int64 = -1
             var status = -1
             let sem = DispatchSemaphore(value: 0)
-            s.dataTask(with: req) { _, resp, _ in
+            let probe = s.dataTask(with: req) { _, resp, _ in
                 if let http = resp as? HTTPURLResponse {
                     status = http.statusCode
                     if http.statusCode == 206,
@@ -171,8 +175,13 @@ public final class GMHTTPByteSource: NSObject, GMByteSource, URLSessionDataDeleg
                     }
                 }
                 sem.signal()
-            }.resume()
-            _ = sem.wait(timeout: .now() + timeout)
+            }
+            probe.resume()
+            guard sem.wait(timeout: .now() + remaining) == .success else {
+                probe.cancel()
+                if deadline != nil { break }
+                continue
+            }
             if debug {
                 FileHandle.standardError.write(Data("[http] probeSize try\(attempt) status=\(status) size=\(size)\n".utf8))
             }
@@ -180,6 +189,12 @@ public final class GMHTTPByteSource: NSObject, GMByteSource, URLSessionDataDeleg
             if attempt < 3 { Thread.sleep(forTimeInterval: min(0.2 * pow(2.0, Double(attempt)), 1.5)) }
         }
         return -1
+    }
+
+    func finishOpening() {
+        cond.lock()
+        openingDeadline = nil
+        cond.unlock()
     }
 
     // MARK: - Read (engine thread)
@@ -195,7 +210,7 @@ public final class GMHTTPByteSource: NSObject, GMByteSource, URLSessionDataDeleg
         if task == nil { openConnection(at: offset) }
 
         while true {
-            if failed { return -1 }
+            if failed || openingDeadline.map({ $0 <= Date() }) == true { return -1 }
 
             // Serve from buffer if offset is inside what we hold.
             if bufStart >= 0, offset >= bufStart, offset < bufStart + Int64(buffer.count) {
@@ -245,13 +260,18 @@ public final class GMHTTPByteSource: NSObject, GMByteSource, URLSessionDataDeleg
                 }
                 // Cap memory while we wait: drop bytes well behind the cursor.
                 trimFront(upTo: offset - keepBehind)
-                cond.wait() // delegate signals on data / completion / error
+                waitForData()
                 continue
             }
 
             // bufStart < 0 and we have nothing yet: wait for first bytes.
-            cond.wait()
+            waitForData()
         }
+    }
+
+    private func waitForData() {
+        if let openingDeadline { _ = cond.wait(until: openingDeadline) }
+        else { cond.wait() }
     }
 
     /// Drop buffered bytes before `floor` (absolute offset) to bound memory.

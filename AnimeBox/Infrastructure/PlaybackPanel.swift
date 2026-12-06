@@ -72,7 +72,7 @@ struct PlaybackPanel: View {
           } else {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("NOW PLAYING").font(.caption.weight(.bold)).tracking(2).foregroundStyle(CloudTheme.amber)
+                    Text("NOW PLAYING").font(.caption.weight(.bold)).tracking(2).foregroundStyle(CloudTheme.cyan)
                     Text(title).font(.subheadline.bold()).lineLimit(1)
                     Text(releaseName).font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
                 }
@@ -82,7 +82,12 @@ struct PlaybackPanel: View {
                         Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
                     }.accessibilityLabel("Subtitle sync and appearance")
                 }
-                Button { dismissPanel() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).background(.white.opacity(0.08), in: Circle()) }
+                Button { dismissPanel() } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: 44, height: 44)
+                        .background(.white.opacity(0.08), in: Circle())
+                        .contentShape(Rectangle())
+                }
                     .accessibilityLabel("Close playback panel")
             }.padding(.horizontal, 16).padding(.vertical, 10)
             ScrollViewReader { proxy in
@@ -92,7 +97,7 @@ struct PlaybackPanel: View {
                         Button { tab = value } label: {
                             Label(value.rawValue, systemImage: value.icon).font(.subheadline.weight(.semibold))
                                 .padding(.horizontal, 16).frame(minHeight: 44)
-                                .background(tab == value ? CloudTheme.amber : .white.opacity(0.07), in: Capsule())
+                                .background(tab == value ? CloudTheme.cyan : .white.opacity(0.07), in: Capsule())
                                 .foregroundStyle(tab == value ? CloudTheme.ink : .white)
                         }.accessibilityAddTraits(tab == value ? [.isSelected] : []).id(value)
                     }
@@ -116,7 +121,7 @@ struct PlaybackPanel: View {
                 .accessibilityIdentifier("playback-inspector-results")
           }
         }
-        .foregroundStyle(.white).background(CloudTheme.ink).tint(CloudTheme.amber).buttonStyle(.plain)
+        .foregroundStyle(.white).background(CloudTheme.ink).tint(CloudTheme.cyan).buttonStyle(.plain)
         .preferredColorScheme(.dark)
         .onAppear { speed = player.defaultRate }
         .task(id: tab) {
@@ -132,7 +137,7 @@ struct PlaybackPanel: View {
                 Text(tracks.selectedSubtitleName).font(.subheadline.weight(.semibold)).lineLimit(2)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if tracks.isLoadingSubtitle { ProgressView().accessibilityLabel("Loading selected subtitles") }
-            Button("Off") { tracks.off() }.frame(minWidth: 44, minHeight: 44).foregroundStyle(CloudTheme.amber)
+            Button("Off") { tracks.off() }.frame(minWidth: 44, minHeight: 44).foregroundStyle(CloudTheme.cyan)
         }
         if showSubtitleAdjustments {
             Button("Back to subtitle results") { showSubtitleAdjustments = false }.frame(minHeight: 44)
@@ -191,7 +196,7 @@ struct PlaybackPanel: View {
                 }
             }
         }
-        if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.amber) }
+        if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.cyan) }
     }
     @ViewBuilder private var subtitleAdjustments: some View {
         if tracks.canAdjustTiming {
@@ -244,7 +249,7 @@ struct PlaybackPanel: View {
             }
         }
         if tracks.audio.isEmpty && pcAudio.isEmpty { Text("No alternate audio tracks are available.").foregroundStyle(CloudTheme.muted) }
-        if let notice = tracks.audioNotice { Text(notice).font(.footnote).foregroundStyle(CloudTheme.amber) }
+        if let notice = tracks.audioNotice { Text(notice).font(.footnote).foregroundStyle(CloudTheme.cyan) }
     }
     @ViewBuilder private var sourceContent: some View {
         heading("Playback sources", detail: "Changing release reloads the video. Each release has its own subtitle timing.")
@@ -260,7 +265,7 @@ struct PlaybackPanel: View {
             ForEach([Float(0.75), 1, 1.25, 1.5, 2], id: \.self) { value in
                 Button { speed = value; player.defaultRate = value; if player.rate != 0 { player.rate = value } } label: {
                     Text(String(format: "%g×", value)).font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                        .background(speed == value ? CloudTheme.amber : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                        .background(speed == value ? CloudTheme.cyan : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(speed == value ? CloudTheme.ink : .white)
                 }.accessibilityAddTraits(speed == value ? [.isSelected] : [])
             }
@@ -287,10 +292,10 @@ struct PlaybackPanel: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) { Text(title).font(.subheadline.weight(.semibold)).lineLimit(compact && !selected ? 2 : nil); Text(detail).font(.caption).foregroundStyle(CloudTheme.muted) }
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? CloudTheme.amber : CloudTheme.muted)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? CloudTheme.cyan : CloudTheme.muted)
             }.padding(16).frame(maxWidth: .infinity, minHeight: 56)
-                .background(selected ? CloudTheme.amber.opacity(0.12) : .white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
-                .overlay { RoundedRectangle(cornerRadius: 16).stroke(selected ? CloudTheme.amber.opacity(0.6) : .white.opacity(0.08)) }
+                .background(selected ? CloudTheme.cyan.opacity(0.12) : .white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
+                .overlay { RoundedRectangle(cornerRadius: 16).stroke(selected ? CloudTheme.cyan.opacity(0.6) : .white.opacity(0.08)) }
                 .contentShape(RoundedRectangle(cornerRadius: 16))
         }.accessibilityAddTraits(selected ? [.isSelected] : [])
     }
@@ -332,7 +337,7 @@ private struct SubtitleLineSyncView: View {
             }
             Text("Video paused at \(PlaybackTimeFormatter.string(frame.time)). Select the line spoken at this moment.").font(.footnote).foregroundStyle(CloudTheme.muted)
             TextField("Search subtitle text", text: $query).accessibilityLabel("Search subtitle text").padding(12).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.amber) }
+            if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.cyan) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, cue in
@@ -347,6 +352,6 @@ private struct SubtitleLineSyncView: View {
                     }
                 }
             }
-        }.padding(16).background(CloudTheme.ink).tint(CloudTheme.amber)
+        }.padding(16).background(CloudTheme.ink).tint(CloudTheme.cyan)
     }
 }

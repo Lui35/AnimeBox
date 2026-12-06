@@ -68,7 +68,7 @@ struct LibraryView: View {
             .sheet(item: $editing) { LibraryEntryEditor(anime: $0, store: store) }
             .sheet(isPresented: $showingFilters) { LibraryFilterSheet(filters: $filters, anime: store.favorites) }
             .onChange(of: isActive, initial: true) { _, active in if active { selection = defaultCategory.rawValue } }
-        }.tint(CloudTheme.amber)
+        }.tint(CloudTheme.cyan)
     }
 
     private var baseItems: [Anime] {
@@ -90,7 +90,7 @@ struct LibraryView: View {
     private var downloadsLink: some View {
         NavigationLink { DownloadsView(downloads: model.downloads) } label: {
             HStack(spacing: 12) {
-                Image(systemName: "arrow.down.circle.fill").font(.title2).foregroundStyle(CloudTheme.amber)
+                Image(systemName: "arrow.down.circle.fill").font(.title2).foregroundStyle(CloudTheme.cyan)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Downloads").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     Text("Your episodes, available offline").font(.caption).foregroundStyle(CloudTheme.muted)
@@ -122,9 +122,9 @@ struct LibraryView: View {
                 Text(title)
                 Text(String(count)).font(.caption2.bold()).opacity(0.7)
             }.font(.subheadline.weight(.semibold)).padding(.horizontal, 13).frame(minHeight: 44)
-                .foregroundStyle(selection == key ? CloudTheme.amber : .white.opacity(0.75))
-                .background(selection == key ? CloudTheme.amber.opacity(0.14) : CloudTheme.panel, in: RoundedRectangle(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).stroke(selection == key ? CloudTheme.amber.opacity(0.45) : .clear, lineWidth: 1) }
+                .foregroundStyle(selection == key ? CloudTheme.cyan : .white.opacity(0.75))
+                .background(selection == key ? CloudTheme.cyan.opacity(0.14) : CloudTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).stroke(selection == key ? CloudTheme.cyan.opacity(0.45) : .clear, lineWidth: 1) }
         }.buttonStyle(.plain).accessibilityAddTraits(selection == key ? .isSelected : [])
     }
     private var sortMenu: some View {
@@ -148,7 +148,7 @@ struct LibraryView: View {
                         Text([anime.format?.replacingOccurrences(of: "_", with: " "), anime.year].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(CloudTheme.muted)
                         Text(progressLabel(anime)).font(.caption.weight(.medium)).foregroundStyle(CloudTheme.cyan)
                         HStack(spacing: 9) {
-                            if details.score > 0 { Label("\(details.score)", systemImage: "star.fill").foregroundStyle(CloudTheme.amber) }
+                            if details.score > 0 { Label("\(details.score)", systemImage: "star.fill").foregroundStyle(CloudTheme.cyan) }
                             if store.isFavorite(anime) { Image(systemName: "heart.fill").foregroundStyle(CloudTheme.coral).accessibilityLabel("Favorite") }
                             if details.repeatCount > 0 { Label(String(details.repeatCount), systemImage: "arrow.clockwise") }
                             if !details.notes.isEmpty { Image(systemName: "note.text").accessibilityLabel("Has notes") }
@@ -197,7 +197,7 @@ private struct LibraryFilterSheet: View {
                 }
                 Section("My rating") { Stepper("Minimum score · \(filters.minimumScore) / 100", value: $filters.minimumScore, in: 0...100) }
                 Section { Button("Reset filters") { filters = .init() } }
-            }.tint(CloudTheme.amber).navigationTitle("Filter library").navigationBarTitleDisplayMode(.inline)
+            }.tint(CloudTheme.cyan).navigationTitle("Filter library").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }.preferredColorScheme(.dark)
     }

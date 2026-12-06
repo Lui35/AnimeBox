@@ -72,7 +72,7 @@ struct LibraryEntryEditor: View {
                         Toggle("Hide from status lists", isOn: $details.hiddenFromStatusLists)
                     }
                 }
-                .scrollContentBackground(.hidden).tint(CloudTheme.amber)
+                .scrollContentBackground(.hidden).tint(CloudTheme.cyan)
                 .frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
             .navigationTitle("Edit entry").navigationBarTitleDisplayMode(.inline)

@@ -49,13 +49,14 @@ private struct SubtitleComparisonVideo: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Label("Live preview", systemImage: "play.rectangle").font(.caption.weight(.semibold)).foregroundStyle(CloudTheme.amber)
+                Label("Live preview", systemImage: "play.rectangle").font(.caption.weight(.semibold)).foregroundStyle(CloudTheme.cyan)
                 Spacer()
                 Text(PlaybackTimeFormatter.string(seconds)).font(.caption.monospacedDigit()).accessibilityIdentifier("subtitle-preview-time")
             }.padding(.horizontal, 12).padding(.vertical, 6)
             ZStack {
                 Color.black
                 PlaybackSurface(player: player, mode: mode, pictureInPicture: pictureInPicture)
+                    .allowsHitTesting(false)
                 SubtitleOverlay(tracks: tracks, controlsVisible: false)
             }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                 .accessibilityElement(children: .ignore).accessibilityLabel("Video preview").accessibilityIdentifier("subtitle-comparison-video")

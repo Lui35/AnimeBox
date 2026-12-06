@@ -5,6 +5,56 @@ import UIKit
 @testable import AnimeBox
 
 final class PlaybackMediaTests: XCTestCase {
+    @MainActor func testUnavailableFirstSourceFallsThroughToPlayableRelease() async throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        let good = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Tracks", withExtension: "mp4"))
+        var attempts: [Int] = []
+        let prepared = try await OnlinePlayback.prepare([missing, good].map {
+            StreamCandidate(url: $0, title: "", subtitles: [], headers: [:])
+        }) { attempts.append($0) }
+        defer { prepared.player.replaceCurrentItem(with: nil) }
+        XCTAssertEqual(attempts, [1, 2])
+        XCTAssertEqual(prepared.source.url, good)
+        XCTAssertEqual(prepared.player.currentItem?.status, .readyToPlay)
+    }
+
+    @MainActor func testReportedEpisodesIfPrivateProbeInstalled() async throws {
+        let file = URL.documentsDirectory.appending(path: "EpisodeSourceProbe.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("Private episode probe is not installed") }
+        defer { try? FileManager.default.removeItem(at: file) }
+        struct Probe: Decodable { let episode: Int; let response: Data }
+        let probes = try JSONDecoder().decode([Probe].self, from: Data(contentsOf: file))
+        XCTAssertEqual(probes.map(\.episode), [50, 51, 52])
+        for probe in probes {
+            let candidates = try AIOStreamsClient.decode(probe.response).filter {
+                $0.headers.isEmpty && SubtitleAddons.matchesEpisode($0.filename, absolute: probe.episode,
+                    season: 1, episode: probe.episode, allowOtherSeasons: true)
+            }
+            let ready: OnlinePlayback
+            do {
+                ready = try await OnlinePlayback.prepare(Array(candidates.prefix(5)))
+            } catch {
+                XCTFail("Episode \(probe.episode) did not open after testing the top sources.")
+                continue
+            }
+            defer { ready.player.replaceCurrentItem(with: nil) }
+            let item = try XCTUnwrap(ready.player.currentItem)
+            let audio = try await item.asset.loadMediaSelectionGroup(for: .audible)
+            XCTAssertFalse(audio?.options.isEmpty ?? true, "Episode \(probe.episode) must have playable audio")
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            item.add(output)
+            ready.player.isMuted = true
+            ready.player.play()
+            var frame = false
+            for _ in 0..<150 {
+                if output.copyPixelBuffer(forItemTime: ready.player.currentTime(), itemTimeForDisplay: nil) != nil { frame = true; break }
+                if item.status == .failed { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertTrue(frame, "Episode \(probe.episode) must deliver a decoded frame")
+        }
+    }
+
     @MainActor
     func testRealMP4AudioAndEmbeddedSubtitleReachSharedOverlay() async throws {
         try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)

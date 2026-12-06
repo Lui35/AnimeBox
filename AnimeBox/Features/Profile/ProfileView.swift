@@ -75,7 +75,7 @@ struct ProfileView: View {
                         }
                     }
                 }
-                .scrollContentBackground(.hidden).tint(CloudTheme.amber)
+                .scrollContentBackground(.hidden).tint(CloudTheme.cyan)
                 .frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
             .navigationTitle("Settings")
@@ -90,8 +90,8 @@ struct ProfileView: View {
     }
     private func rowLabel(_ title: String, subtitle: String, icon: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(CloudTheme.amber)
-                .frame(width: 32, height: 32).background(CloudTheme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(CloudTheme.cyan)
+                .frame(width: 32, height: 32).background(CloudTheme.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                 Text(subtitle).font(.caption).foregroundStyle(CloudTheme.muted).fixedSize(horizontal: false, vertical: true)
@@ -103,7 +103,7 @@ struct ProfileView: View {
             HStack(spacing: 10) {
                 rowLabel(title, subtitle: subtitle, icon: icon)
                 Spacer(minLength: 8)
-                if let status { Text(status).font(.caption.weight(.medium)).foregroundStyle(CloudTheme.amber).lineLimit(1) }
+                if let status { Text(status).font(.caption.weight(.medium)).foregroundStyle(CloudTheme.cyan).lineLimit(1) }
                 Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(CloudTheme.muted).accessibilityHidden(true)
             }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)

@@ -14,7 +14,7 @@ struct PlaybackFixture: View {
                 Text("Saved resume: \(Int(model.playbackProgress.progress(for: episode.id)?.position ?? 0))")
             }
         }
-        .sheet(isPresented: $presented) {
+        .fullScreenCover(isPresented: $presented) {
             if let model {
                 PlayerSheet(anime: anime, initialEpisode: episode, episodes: [episode], library: model.library, progressStore: model.playbackProgress)
                     .environmentObject(model)
@@ -23,7 +23,6 @@ struct PlaybackFixture: View {
         .task {
             do {
                 let defaults = UserDefaults.standard
-                defaults.set(false, forKey: "playback.prefersFullscreen")
                 defaults.set("off", forKey: "playback.anime4k.mode")
                 defaults.set("ar", forKey: "playback.subtitleLanguage")
                 defaults.set(20.0, forKey: "playback.subtitleSize")

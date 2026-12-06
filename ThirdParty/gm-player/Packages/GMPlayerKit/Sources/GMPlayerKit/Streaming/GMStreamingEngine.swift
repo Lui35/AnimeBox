@@ -106,11 +106,14 @@ public enum GMStreamingEngine {
         input: String,
         engine: Kind,
         targetSegmentSeconds: Double = 6.0,
+        openingTimeout: TimeInterval? = nil,
         onProbeProgress: ((_ bytesRead: Int64, _ bytesPerSec: Double) -> Void)? = nil
     ) throws -> GMStreamingPlayback {
-        let source = try makeByteSource(input: input)
+        let deadline = openingTimeout.map { Date().addingTimeInterval($0) }
+        let source = try makeByteSource(input: input, openingDeadline: deadline)
         source.onProgress = onProbeProgress
         let session = try GMStreamSession(source: source, targetSegmentSeconds: targetSegmentSeconds)
+        (source as? GMHTTPByteSource)?.finishOpening()
         // OPEN/probe is done once the session is built; stop reporting so the hook
         // doesn't keep firing for normal playback segment fetches.
         source.onProgress = nil
@@ -136,11 +139,11 @@ public enum GMStreamingEngine {
 
     /// Pick the right byte source: HTTP(S) URL → ranged GETs; anything else → local
     /// file path (also accepts a file:// URL).
-    private static func makeByteSource(input: String) throws -> GMByteSource {
+    private static func makeByteSource(input: String, openingDeadline: Date?) throws -> GMByteSource {
         if let url = URL(string: input), let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https"
         {
-            guard let s = GMHTTPByteSource(url: url) else {
+            guard let s = GMHTTPByteSource(url: url, openingDeadline: openingDeadline) else {
                 throw GMStreamError.openFailed("cannot reach \(input)")
             }
             return s

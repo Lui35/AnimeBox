@@ -797,6 +797,7 @@ struct PlaybackControls<NextEpisode: View>: View {
     let toggleFullscreen: () -> Void
     var onSwipeDown: (() -> Void)?
     var onOpenPanel: ((PlaybackPanelTab) -> Void)? = nil
+    var inline = false
     @ViewBuilder let nextEpisode: () -> NextEpisode
     @State private var isPlaying = true
     @State private var currentTime = 0.0
@@ -805,23 +806,35 @@ struct PlaybackControls<NextEpisode: View>: View {
     @State private var timeObserver: Any?
 
     var body: some View {
-        ZStack {
-            if areVisible {
-                LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
-                transport
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .bottomTrailing) {
-            VStack(alignment: .trailing, spacing: 8) {
-                nextEpisode()
-                if areVisible {
+        Group {
+            if inline {
+                VStack(spacing: 12) {
                     timeline
+                    transport
                     if let onOpenPanel { PlaybackPanelLauncher(onSelect: onOpenPanel, onInteraction: onInteraction) }
+                    nextEpisode()
+                }.padding(.horizontal, 12)
+            } else {
+                ZStack {
+                    if areVisible {
+                        LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+                            .allowsHitTesting(false)
+                        transport
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottomTrailing) {
+                    VStack(alignment: .trailing, spacing: 8) {
+                        nextEpisode()
+                        if areVisible {
+                            timeline
+                            if let onOpenPanel { PlaybackPanelLauncher(onSelect: onOpenPanel, onInteraction: onInteraction) }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
         }
         .foregroundStyle(.white)
         .onAppear(perform: installTimeObserver)
@@ -869,7 +882,7 @@ struct PlaybackControls<NextEpisode: View>: View {
                 in: 0...max(duration, 1),
                 onEditingChanged: scrubStateChanged
             )
-            .tint(CloudTheme.amber)
+            .tint(CloudTheme.cyan)
             .background { Capsule().fill(.white.opacity(0.22)).frame(height: 3).padding(.horizontal, 16) }
             .accessibilityLabel("Playback position")
             .accessibilityValue(PlaybackTimeFormatter.string(currentTime))

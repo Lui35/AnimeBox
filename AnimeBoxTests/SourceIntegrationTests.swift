@@ -35,6 +35,12 @@ final class SourceIntegrationTests: XCTestCase {
         XCTAssertFalse(sources[0].isPCCompatible)
         XCTAssertThrowsError(try AIOStreamsClient.decode(Data(#"{"streams":[{"infoHash":"abc"}]}"#.utf8)))
     }
+    func testKnownPlayableFormatsRankAheadOfOpaquePackLinks() throws {
+        let data = Data(#"{"streams":[{"url":"https://cdn.example/opaque","name":"Pack"},{"url":"https://cdn.example/file","behaviorHints":{"filename":"Show S01E52 H.264 DDP2.0.mkv"}}]}"#.utf8)
+        let candidates = try AIOStreamsClient.decode(data)
+        XCTAssertEqual(candidates.first?.filename, "Show S01E52 H.264 DDP2.0.mkv")
+    }
+
     func testVTTAndSRTSeekAndOverlapTiming() throws {
         let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000 align:center\n<i>Hello</i>\n\nsecond\n00:00:02.000 --> 00:00:04.000\nWorld\n"
         let cues = try TimedSubtitles.parse(vtt)
@@ -46,6 +52,17 @@ final class SourceIntegrationTests: XCTestCase {
         let srt = try TimedSubtitles.parse("1\r\n00:01:02,500 --> 00:01:04,000\r\nTest\r\n")
         XCTAssertEqual(srt.first?.start, 62.5)
         XCTAssertThrowsError(try TimedSubtitles.parse("[Script Info]\nASS is not WebVTT"))
+    }
+    func testNullTranslationPreservesConanEpisodeArtworkAndNumbering() throws {
+        let json = #"{"mappings":{"anilist_id":235,"mal_id":235},"episodes":{"1":{"title":{"en":"The Roller Coaster Murder Case","ja":null},"image":"https://artworks.example/conan.jpg","airDate":"1996-01-08","seasonNumber":1,"episodeNumber":1}}}"#
+        let metadata = try JSONDecoder().decode(EpisodeMetadata.self, from: Data(json.utf8))
+        let media = try JSONDecoder().decode(CatalogMedia.self, from: Data(#"{"id":235,"title":{"romaji":"Detective Conan"},"status":"RELEASING"}"#.utf8))
+        let episode = try XCTUnwrap(CatalogAPI.episodes(media: media, metadata: metadata).first)
+        XCTAssertEqual(episode.imageURL?.absoluteString, "https://artworks.example/conan.jpg")
+        XCTAssertEqual(episode.episodeNumber, 1)
+        XCTAssertEqual(FillerFallbacks.entries(malID: 235)[6]?.filler, true)
+        XCTAssertFalse(SubtitleAddons.matchesEpisode("Black Clover_S01E17_Il distruttore.mp4", absolute: 52, season: 1, episode: 52, allowOtherSeasons: true))
+        XCTAssertTrue(SubtitleAddons.matchesEpisode("Black Clover S01E052 AAC.mkv", absolute: 52, season: 1, episode: 52, allowOtherSeasons: true))
     }
     func testAiredEpisodeInventoryOmitsFutureEpisodesAndKeepsDescendingOrder() throws {
         let json = #"{"id":21,"title":{"romaji":"One Piece"},"episodes":null,"status":"RELEASING","nextAiringEpisode":{"episode":4,"airingAt":2000000000}}"#

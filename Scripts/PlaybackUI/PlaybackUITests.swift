@@ -11,7 +11,11 @@ final class PlaybackUITests: XCTestCase {
         open.tap()
         let captions = app.buttons["Open subtitles panel"]
         XCTAssertTrue(captions.waitForExistence(timeout: 20), app.debugDescription)
-        capture(app, "AnimeBox player controls")
+        let episodeVideo = app.otherElements["episode-video"]
+        XCTAssertTrue(episodeVideo.exists)
+        XCTAssertLessThan(episodeVideo.frame.maxY, captions.frame.minY)
+        XCTAssertTrue(app.buttons["Enter full screen"].exists)
+        capture(app, "Episode screen with video above controls")
         captions.tap()
         let preview = app.otherElements["subtitle-comparison-video"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
@@ -76,9 +80,12 @@ final class PlaybackUITests: XCTestCase {
         XCTAssertGreaterThan(panelClose.frame.minX, preview.frame.maxX)
         XCTAssertLessThanOrEqual(panelClose.frame.maxX, app.frame.width)
         capture(app, "Landscape subtitle results beside video")
-        app.buttons["Close playback panel"].tap()
-        if !app.buttons["Exit full screen"].isHittable { app.tap() }
-        app.buttons["Exit full screen"].tap()
+        panelClose.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(panelClose.waitForNonExistence(timeout: 5), app.debugDescription)
+        let exit = app.buttons["Exit full screen"]
+        if !exit.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap() }
+        XCTAssertTrue(exit.waitForExistence(timeout: 5), app.debugDescription)
+        exit.tap()
         XCUIDevice.shared.orientation = .portrait
         app.buttons["Close player"].tap()
     }

@@ -1,7 +1,6 @@
 import SwiftUI
 
 enum CloudTheme {
-    static let amber = Color(red: 1.0, green: 0.48, blue: 0.12)
     static let ink = Color(red: 0.035, green: 0.055, blue: 0.098)
     static let panel = Color(red: 0.075, green: 0.095, blue: 0.155)
     static let violet = Color(red: 0.49, green: 0.31, blue: 0.98)

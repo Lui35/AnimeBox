@@ -122,10 +122,10 @@ actor SubtitleAddons {
     }
 
     /// Reject explicit episode conflicts; unknown names remain available as unverified results.
-    static func matchesEpisode(_ name: String?, absolute: Int, season: Int?, episode: Int?) -> Bool {
+    static func matchesEpisode(_ name: String?, absolute: Int, season: Int?, episode: Int?, allowOtherSeasons: Bool = false) -> Bool {
         guard let name else { return true }
         let patterns = [
-            #"(?i)\bS(\d{1,2})[ ._-]*E(\d{1,4})(?!\d)"#,
+            #"(?i)(?<![A-Za-z0-9])S(\d{1,2})[ ._-]*E(\d{1,4})(?!\d)"#,
             #"(?i)\bSeason[ ._-]*(\d{1,2})[ ._-]*Episode[ ._-]*(\d{1,4})(?!\d)"#
         ]
         for pattern in patterns {
@@ -135,10 +135,11 @@ actor SubtitleAddons {
                let s = Int(name[sr]), let e = Int(name[er]) {
                 // Without season mapping, do not confuse season-relative and absolute episode numbers.
                 guard let season, let episode else { return true }
+                if allowOtherSeasons { return s != season || e == episode || e == absolute }
                 return s == season && e == episode
             }
         }
-        for pattern in [#"(?i)\b(?:Episode|Ep|E)[ ._-]*(\d{1,4})(?!\d)"#, #"\s-\s*(\d{1,4})(?!\d)(?=\s|_|\[|\(|\.|$)"#] {
+        for pattern in [#"(?i)(?<![A-Za-z0-9])(?:Episode|Ep|E)[ ._-]*(\d{1,4})(?!\d)"#, #"\s-\s*(\d{1,4})(?!\d)(?=\s|_|\[|\(|\.|$)"#] {
             if let expression = try? NSRegularExpression(pattern: pattern),
                let match = expression.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
                let range = Range(match.range(at: 1), in: name), let number = Int(name[range]) {

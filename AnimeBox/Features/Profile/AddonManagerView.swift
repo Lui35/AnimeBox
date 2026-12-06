@@ -1,51 +1,92 @@
 import SwiftUI
+import UIKit
 
 struct AddonManagerView: View {
     @ObservedObject var store: AddonStore
     @State private var showingAIO = false
     @State private var editing: InstalledAddon?
     var body: some View {
-        Form {
-            Section {
-                Text("Enable the sources you want AnimeBox to use. Subtitle searches combine the enabled providers and show where each result came from.")
-                    .font(.subheadline).foregroundStyle(CloudTheme.muted)
-            }
-            Section("Installed") {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text("Installed").font(.headline).foregroundStyle(CloudTheme.muted)
                 ForEach(store.installed) { addon in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 12) {
-                            Image(systemName: addon.kind == .playback ? "play.rectangle.fill" : "captions.bubble.fill")
-                                .foregroundStyle(CloudTheme.amber).frame(width: 32)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(addon.name).font(.headline)
-                                Text(addon.kind == .playback ? "Playback · \(SourceCredentials.load() == nil ? "Not connected" : "Connected")" : "Subtitles · \(addon.customManifest ? "Configured" : "Included")")
-                                    .font(.caption).foregroundStyle(CloudTheme.muted)
-                            }
-                            Spacer()
-                            Toggle(addon.name, isOn: Binding(get: { addon.enabled }, set: { store.setEnabled(addon.id, $0) })).labelsHidden()
-                                .accessibilityLabel("Enable \(addon.name)")
-                        }
+                    HStack(spacing: 12) {
                         Button {
                             if addon.kind == .playback { showingAIO = true } else { editing = addon }
                         } label: {
-                            HStack { Text("Configure \(addon.name)"); Spacer(); Image(systemName: "chevron.right") }.font(.subheadline).frame(minHeight: 44)
+                            HStack(spacing: 12) {
+                                artwork(for: addon)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(addon.name).font(.headline).foregroundStyle(.white)
+                                    Text(detail(for: addon))
+                                        .font(.caption).foregroundStyle(CloudTheme.muted)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(CloudTheme.muted)
+                            }
+                            .frame(minHeight: 52)
+                            .contentShape(Rectangle())
                         }
-                    }.padding(.vertical, 8)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Configure \(addon.name)")
+
+                        Toggle(addon.name, isOn: Binding(
+                            get: { store.installed.first { $0.id == addon.id }?.enabled ?? false },
+                            set: { store.setEnabled(addon.id, $0) }
+                        ))
+                        .labelsHidden()
+                        .frame(minHeight: 44)
+                        .accessibilityLabel("Enable \(addon.name)")
+                    }
+                    .padding(12)
+                    .cloudPanel()
                 }
-            }
-            Section {
                 Button("Add subtitle add-on", systemImage: "plus.circle") {
                     editing = .init(id: UUID().uuidString, name: "Custom subtitles", kind: .subtitles, enabled: true, customManifest: true)
-                }.frame(minHeight: 44)
-            } footer: {
-                Text("Configured links stay in this app’s Keychain. Disabling an add-on stops new lookups; saved captions and current playback remain available. Subtitle availability and timing depend on the provider and release.")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
             }
+            .padding(16)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
         }
-        .scrollContentBackground(.hidden).background(CloudTheme.ink).tint(CloudTheme.amber)
+        .background { CloudBackground() }
+        .tint(CloudTheme.cyan)
         .navigationTitle("Add-ons").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingAIO) { PlaybackSourceSetupView() }
         .sheet(item: $editing) { addon in SubtitleAddonEditor(store: store, addon: addon) }
     }
+    private func detail(for addon: InstalledAddon) -> String {
+        if addon.kind == .playback {
+            return SourceCredentials.load() == nil ? "Playback · Setup required" : "Playback"
+        }
+        return "Subtitles"
+    }
+
+    private func artwork(for addon: InstalledAddon) -> some View {
+        let asset: String? = switch addon.id {
+        case AddonConfiguration.aioID: "AddonAIOStreams"
+        case AddonConfiguration.openSubtitlesID: "AddonOpenSubtitles"
+        case AddonConfiguration.subSenseID: "AddonSubSense"
+        case AddonConfiguration.openSubtitlesPlusID: "AddonOpenSubtitlesPlus"
+        default: nil
+        }
+        return ZStack {
+            RoundedRectangle(cornerRadius: 12).fill(CloudTheme.ink)
+            if let asset, let logo = UIImage(named: asset) {
+                Image(uiImage: logo).resizable().scaledToFit().padding(5)
+            } else {
+                Image(systemName: addon.kind == .playback ? "play.rectangle.fill" : "captions.bubble.fill")
+                    .foregroundStyle(CloudTheme.cyan)
+            }
+        }
+        .frame(width: 52, height: 52)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .accessibilityHidden(true)
+    }
+
 }
 
 private struct SubtitleAddonEditor: View {
@@ -73,7 +114,7 @@ private struct SubtitleAddonEditor: View {
                             } catch { message = "Could not verify this series subtitle add-on. Check its manifest link and connection." }
                         }
                     } label: { if checking { ProgressView() } else { Text("Verify and save") } }.disabled(checking || link.isEmpty)
-                    if let message { Text(message).font(.footnote).foregroundStyle(CloudTheme.amber) }
+                    if let message { Text(message).font(.footnote).foregroundStyle(CloudTheme.cyan) }
                 }
                 if addon.id == AddonConfiguration.subSenseID {
                     Section {
@@ -95,7 +136,7 @@ private struct SubtitleAddonEditor: View {
                     Section { Button("Remove add-on", role: .destructive) { store.remove(addon.id); dismiss() } }
                 }
             }
-            .scrollContentBackground(.hidden).background(CloudTheme.ink).tint(CloudTheme.amber)
+            .scrollContentBackground(.hidden).background(CloudTheme.ink).tint(CloudTheme.cyan)
             .navigationTitle(addon.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .onAppear { link = AddonConfiguration.manifest(for: addon)?.absoluteString ?? "" }

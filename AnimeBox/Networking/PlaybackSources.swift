@@ -17,7 +17,14 @@ struct EpisodeKey: Hashable, Sendable, CustomStringConvertible {
 
 struct EpisodeMetadata: Decodable {
     struct Mapping: Decodable { var anilist_id: Int?; var kitsu_id: Int?; var mal_id: Int?; var type: String? }
-    struct Item: Decodable { var title: [String: String]?; var image: String?; var airDate: String? }
+    struct Item: Decodable {
+        // ani.zip includes null values for untranslated titles.
+        var title: [String: String?]?
+        var image: String?
+        var airDate: String?
+        var seasonNumber: Int?
+        var episodeNumber: Int?
+    }
     var mappings: Mapping?
     var episodes: [String: Item]?
     func streamID(episode: Int) -> String? {
@@ -78,10 +85,13 @@ struct StreamCandidate: Identifiable, Hashable, Sendable {
     var isMatroska: Bool { ["mkv", "webm"].contains(url.pathExtension.lowercased()) || ["mkv", "webm"].contains((filename as NSString?)?.pathExtension.lowercased() ?? "") }
     var isPCCompatible: Bool { headers.isEmpty && (isMatroska || ["mp4", "m4v"].contains(url.pathExtension.lowercased())) }
     var compatibilityRank: Int {
-        if !isMatroska { return 0 }
+        let extensions = [url.pathExtension, (filename as NSString?)?.pathExtension ?? ""].map { $0.lowercased() }
+        if extensions.contains(where: { ["mp4", "m4v", "m3u8", "mov"].contains($0) }) { return 0 }
+        // A URL with no media extension can point to a pack or a provider's status clip.
+        if !isMatroska { return 3 }
         let hint = (title + " " + (filename ?? "")).lowercased()
-        if hint.contains("aac") || hint.contains("eac3") || hint.contains("ac3") {
-            return ["x264", "h.264", "h264", "avc"].contains(where: hint.contains) ? 1 : 2
+        if ["aac", "eac3", "ac3", "ddp"].contains(where: hint.contains) {
+            return ["x264", "h.264", "h264", "h 264", "avc"].contains(where: hint.contains) ? 1 : 2
         }
         return hint.contains("opus") || hint.contains("flac") ? 4 : 3
     }
