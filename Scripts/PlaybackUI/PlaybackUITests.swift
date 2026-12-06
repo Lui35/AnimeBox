@@ -36,6 +36,8 @@ final class PlaybackUITests: XCTestCase {
         XCTAssertTrue(fill.exists); fill.tap()
         capture(app, "Video speed aspect and enhancement")
         app.buttons["Close playback panel"].tap()
+        // Pause before rotation so automatic control fading cannot race accessibility queries.
+        if app.buttons["Pause"].exists { app.buttons["Pause"].tap() }
         app.buttons["Enter full screen"].tap()
         expectation(for: NSPredicate { _, _ in app.frame.width > app.frame.height }, evaluatedWith: app)
         waitForExpectations(timeout: 20)
@@ -44,11 +46,6 @@ final class PlaybackUITests: XCTestCase {
         if !app.buttons["Open subtitles panel"].isHittable { app.tap() }
         XCTAssertTrue(app.buttons["Open subtitles panel"].exists)
         capture(app, "AnimeBox landscape player")
-        // Refresh the three-second visibility window after screenshot/automation delays.
-        let backdrop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
-        if app.buttons["Open subtitles panel"].exists { backdrop.tap() }
-        backdrop.tap()
-        XCTAssertTrue(app.buttons["Open subtitles panel"].waitForExistence(timeout: 2))
         app.buttons["Open subtitles panel"].tap()
         XCTAssertTrue(app.buttons["Close playback panel"].waitForExistence(timeout: 5))
         capture(app, "Landscape subtitle results")
