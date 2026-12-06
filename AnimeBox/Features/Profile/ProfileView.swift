@@ -5,14 +5,12 @@ struct ProfileView: View {
     @ObservedObject private var pc = HomePCSettings.shared
     @AppStorage("playback.blurUnwatchedThumbnails") private var blurUnwatchedThumbnails = false
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
-    @State private var showingSources = false
     @AppStorage("playback.audioLanguage") private var audioLanguage = "ja"
     @AppStorage("playback.subtitleLanguage") private var subtitleLanguage = "ar"
-    @AppStorage("playback.subtitleAddonEnabled") private var subtitleAddonEnabled = true
     @State private var showingAniList = false
     @State private var showingGemini = false
     @State private var showingHomePC = false
-    @State private var sourceConnected = SourceCredentials.load() != nil
+    @ObservedObject private var addons = AddonStore.shared
 
     var body: some View {
         NavigationStack {
@@ -49,16 +47,9 @@ struct ProfileView: View {
                         }
                     }
                     Section {
-                        settingsRow("AIOStreams", subtitle: "Playback sources · TorBox", icon: "play.rectangle.fill", status: sourceConnected ? "Ready" : "Set up") { showingSources = true }
-                        NavigationLink { SubtitleAddonSettingsView() } label: {
-                            HStack {
-                                rowLabel(SubtitleAddonCredentials.manifest == SubtitleAddons.defaultManifest ? "OpenSubtitles v3" : "Subtitle add-on", subtitle: "Subtitle results in the player", icon: "captions.bubble.fill")
-                                Spacer(minLength: 8)
-                                Text(subtitleAddonEnabled ? "Enabled" : "Off").font(.caption.weight(.medium)).foregroundStyle(CloudTheme.amber)
-                            }
+                        NavigationLink { AddonManagerView(store: addons) } label: {
+                            rowLabel("Add-ons", subtitle: "\(addons.installed.filter(\.enabled).count) enabled · playback and subtitle sources", icon: "puzzlepiece.extension.fill")
                         }
-                    } header: { Text("Add-ons") } footer: {
-                        Text("OpenSubtitles v3 is included by default. Browse and switch subtitle releases in the player. Private add-on links stay in Keychain.")
                     }
                     Section("Planning") {
                         settingsRow("Watch planner", subtitle: "Optional Gemini research and saved routes", icon: "list.number") { showingGemini = true }
@@ -88,7 +79,6 @@ struct ProfileView: View {
                 .frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
             .navigationTitle("Settings")
-            .sheet(isPresented: $showingSources, onDismiss: { sourceConnected = SourceCredentials.load() != nil }) { PlaybackSourceSetupView() }
             .sheet(isPresented: $showingAniList) { AniListSetupView(sync: model.aniList) }
             .sheet(isPresented: $showingGemini) { GeminiSetupView(settings: model.gemini) }
             .sheet(isPresented: $showingHomePC) { HomePCSetupView() }
@@ -252,42 +242,5 @@ private struct OpenSourceLicensesView: View {
             Text((Bundle.main.url(forResource: "ThirdPartyLicenses", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) }) ?? "See the AnimeBox repository for source and licenses.")
                 .font(.footnote).textSelection(.enabled).frame(maxWidth: 760, alignment: .leading).padding()
         }.navigationTitle("Open-source licenses").navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct SubtitleAddonSettingsView: View {
-    @AppStorage("playback.subtitleAddonEnabled") private var enabled = true
-    @State private var manifest = SubtitleAddonCredentials.load() ?? SubtitleAddons.defaultManifest.absoluteString
-    @State private var saving = false
-    @State private var status: String?
-    var body: some View {
-        Form {
-            Section {
-                Toggle("Enable subtitle add-on", isOn: $enabled)
-            } footer: {
-                Text("When enabled, missing preferred subtitles are searched automatically. Open the player’s Subtitles panel to browse all languages, compare releases and switch results. Embedded and saved tracks remain available when the add-on is off.")
-            }
-            Section {
-                SecureField("Subtitle addon manifest URL", text: $manifest).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                Button {
-                    saving = true; status = nil
-                    Task {
-                        defer { saving = false }
-                        do {
-                            let url = try SubtitleAddons.manifestURL(manifest)
-                            try await SubtitleAddons(session: URLSession(configuration: .ephemeral)).validate(url)
-                            try SubtitleAddonCredentials.save(manifest)
-                            status = "Subtitle addon saved."
-                        } catch { status = "Could not verify this subtitle addon. Check the manifest URL and try again." }
-                    }
-                } label: { if saving { ProgressView() } else { Text("Verify and save") } }.disabled(saving)
-                Button("Use official OpenSubtitles") {
-                    SubtitleAddonCredentials.reset(); manifest = SubtitleAddons.defaultManifest.absoluteString; status = "Using official OpenSubtitles."
-                }
-                if let status { Text(status).font(.footnote).foregroundStyle(CloudTheme.muted) }
-            } header: { Text("Provider") } footer: {
-                Text("The official OpenSubtitles v3 addon works without adding an API key here. Other compatible subtitle addon manifests can be pasted above and are stored in Keychain. Only episode identity and file matching hints are sent; video links and playback credentials are not shared. Subtitle availability and timing vary by release.")
-            }
-        }.navigationTitle("Subtitle add-on").navigationBarTitleDisplayMode(.inline).tint(CloudTheme.amber)
     }
 }

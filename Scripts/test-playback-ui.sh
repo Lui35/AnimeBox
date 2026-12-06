@@ -8,6 +8,10 @@ test_root=$(mktemp -d "${TMPDIR:-/tmp}/animebox-playback-ui.XXXXXX")
 fixture_pid=''
 cleanup() {
     if [[ -n "$fixture_pid" ]]; then kill -INT "$fixture_pid" 2>/dev/null || true; fi
+    if [[ -n "${PLAYBACK_UI_ARTIFACTS_DIR:-}" && -d "$test_root/Playback.xcresult" ]]; then
+        mkdir -p "$PLAYBACK_UI_ARTIFACTS_DIR"
+        xcrun xcresulttool export attachments --path "$test_root/Playback.xcresult" --output-path "$PLAYBACK_UI_ARTIFACTS_DIR" || true
+    fi
     # Retain the disposable source copy and results for review.
 }
 trap cleanup EXIT

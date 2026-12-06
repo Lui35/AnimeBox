@@ -197,6 +197,7 @@ actor CatalogAPI {
     }
 
     func playbackSources(epID: String) async throws -> [StreamCandidate] {
+        guard manifest != nil || AddonConfiguration.playbackEnabled else { throw APIError.message("AIOStreams is disabled. Enable it in Settings → Add-ons to find playback sources.") }
         guard let key = EpisodeKey(epID) else { throw APIError.message("This episode has no verified source identity.") }
         let metadata: EpisodeMetadata
         do { metadata = try await episodeMetadata(id: String(key.mediaID)) }
@@ -210,10 +211,47 @@ actor CatalogAPI {
     }
 
     func subtitleSources(epID: String, source: StreamCandidate?, manifest: URL? = nil, language: String = PlaybackPreferences.subtitleLanguage()) async throws -> [StreamSubtitle] {
+        if manifest == nil { return try await subtitleSearch(epID: epID, source: source, language: language) }
         guard let key = EpisodeKey(epID) else { throw APIError.badResponse }
         let mapping = try await episodeMetadata(id: String(key.mediaID))
         return try await subtitleAddons.subtitles(key: key, mapping: mapping, source: source,
             manifest: manifest ?? SubtitleAddonCredentials.manifest, language: language)
+    }
+
+    func subtitleSearch(epID: String, source: StreamCandidate?, language: String, providers: [SubtitleProvider] = AddonConfiguration.enabledSubtitleProviders,
+                        onProvider: (@Sendable (SubtitleProviderResult) -> Void)? = nil) async throws -> [StreamSubtitle] {
+        guard !providers.isEmpty else { return [] }
+        guard let key = EpisodeKey(epID) else { throw APIError.badResponse }
+        let mapping = try await episodeMetadata(id: String(key.mediaID))
+        let prepared = try await subtitleAddons.preparedSource(source)
+        let client = subtitleAddons
+        let results = await withTaskGroup(of: SubtitleProviderResult.self, returning: [StreamSubtitle].self) { group in
+            for provider in providers {
+                group.addTask {
+                    do {
+                        let rows = try await client.subtitles(key: key, mapping: mapping, source: prepared, manifest: provider.manifest, language: language, sourcePrepared: true)
+                        let tracks = rows.map { row -> StreamSubtitle in
+                            var row = row; row.providerID = provider.id; row.providerName = provider.name; return row
+                        }
+                        return .init(id: provider.id, name: provider.name, tracks: tracks, failed: false)
+                    } catch { return .init(id: provider.id, name: provider.name, tracks: [], failed: true) }
+                }
+            }
+            var completed: [SubtitleProviderResult] = []
+            for await result in group {
+                guard !Task.isCancelled else { group.cancelAll(); break }
+                completed.append(result); onProvider?(result)
+            }
+            let order = Dictionary(uniqueKeysWithValues: providers.enumerated().map { ($0.element.id, $0.offset) })
+            var seen = Set<URL>()
+            return completed.sorted { (order[$0.id] ?? 0) < (order[$1.id] ?? 0) }.flatMap(\.tracks)
+                .filter { seen.insert($0.url).inserted }.enumerated().sorted {
+                    let a = $0.element.match?.rank ?? 2, b = $1.element.match?.rank ?? 2
+                    return a == b ? $0.offset < $1.offset : a < b
+                }.map(\.element)
+        }
+        try Task.checkCancellation()
+        return results
     }
 
     func playback(epID: String, quality: String) async throws -> PlaybackSource {

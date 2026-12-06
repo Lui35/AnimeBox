@@ -40,7 +40,7 @@ enum TimedSubtitles {
     }
 }
 
-struct CachedSubtitle: Codable, Identifiable { var id: String; var language: String; var cues: [SubtitleCue]; var releaseKey: String? = nil; var name: String? = nil; var match: SubtitleMatch? = nil }
+struct CachedSubtitle: Codable, Identifiable { var id: String; var language: String; var cues: [SubtitleCue]; var releaseKey: String? = nil; var name: String? = nil; var match: SubtitleMatch? = nil; var providerID: String? = nil; var providerName: String? = nil }
 enum SubtitleCache {
     static func location(_ episodeID: String) -> URL {
         let key = SHA256.hash(data: Data(episodeID.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -56,7 +56,7 @@ enum SubtitleCache {
         let (data, response) = try await session.data(for: request)
         try CatalogAPI.validate(response)
         guard data.count <= 4 * 1024 * 1024, let text = String(data: data, encoding: .utf8) else { throw APIError.message("Subtitle is too large or is not UTF-8 text.") }
-        let cached = CachedSubtitle(id: track.id, language: track.lang, cues: try TimedSubtitles.parse(text), releaseKey: releaseKey, name: track.name, match: track.match)
+        let cached = CachedSubtitle(id: track.id, language: track.lang, cues: try TimedSubtitles.parse(text), releaseKey: releaseKey, name: track.name, match: track.match, providerID: track.providerID, providerName: track.providerName)
         var saved = load(episodeID).filter { $0.id != cached.id || $0.releaseKey != releaseKey }; saved.append(cached)
         let url = location(episodeID)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -78,17 +78,20 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
     @Published var audioNotice: String?
     @Published var subtitleStatus: String?
     @Published var isFindingSubtitles = false
+    @Published private(set) var providerStatuses: [SubtitleProviderStatus] = []
     @Published private(set) var hasAllOnlineResults = false
     @Published private(set) var timing = SubtitleTiming()
     @Published private(set) var syncAnchor: SubtitleTiming.Anchor?
     @Published private(set) var isLoadingSubtitle = false
     @Published private(set) var subtitleCues: [SubtitleCue] = []
+    @Published private(set) var presentationSize = CGSize.zero
     private let subtitleSession: URLSession
     init(subtitleSession: URLSession = URLSession(configuration: .ephemeral)) { self.subtitleSession = subtitleSession; super.init() }
     private var player: AVPlayer?
     private var output: AVPlayerItemLegibleOutput?
     private var observer: Any?
     private var readinessObserver: NSKeyValueObservation?
+    private var sizeObserver: NSKeyValueObservation?
     private var requestedAudio: AVMediaSelectionOption?
     private var requestedSubtitle: AVMediaSelectionOption?
     private var audioGroup: AVMediaSelectionGroup?
@@ -96,6 +99,7 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
     private var cues: [SubtitleCue] = []
     private var episodeID = ""
     private var releaseKey: String?
+    private var savedSelection: String?
     private var preferredSubtitle = "ar"
     private var userChoseSubtitle = false
     private(set) var userChoseAudio = false
@@ -105,6 +109,7 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
     func attach(player: AVPlayer, episodeID: String, subtitles: [StreamSubtitle], releaseKey: String? = nil) async {
         detach()
         self.player = player; self.episodeID = episodeID; self.releaseKey = releaseKey
+        savedSelection = SubtitleTimingStore.selected(episode: episodeID, release: releaseKey)
         external = subtitles
         cached = SubtitleCache.load(episodeID).filter { $0.releaseKey == releaseKey }
         preferredSubtitle = PlaybackPreferences.subtitleLanguage()
@@ -114,6 +119,13 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
             player.setMediaSelectionCriteria(AVPlayerMediaSelectionCriteria(preferredLanguages: [language], preferredMediaCharacteristics: nil), forMediaCharacteristic: .audible)
         }
         let currentRevision = revision
+        sizeObserver = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+            let size = item.presentationSize
+            Task { @MainActor in
+                guard let self, self.revision == currentRevision else { return }
+                self.presentationSize = size
+            }
+        }
         async let audible = try? item.asset.loadMediaSelectionGroup(for: .audible)
         async let legible = try? item.asset.loadMediaSelectionGroup(for: .legible)
         let (a, s) = await (audible, legible)
@@ -159,8 +171,8 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
             && !cached.contains(where: { TrackLanguage.matches($0.language, preferred: preferredSubtitle) })
             && !external.contains(where: { TrackLanguage.matches($0.lang, preferred: preferredSubtitle) })
     }
-    func addOnlineSubtitles(_ values: [StreamSubtitle], includesAllLanguages: Bool = false) {
-        hasAllOnlineResults = hasAllOnlineResults || includesAllLanguages
+    func addOnlineSubtitles(_ values: [StreamSubtitle], includesAllLanguages: Bool = false, isComplete: Bool = true) {
+        hasAllOnlineResults = hasAllOnlineResults || (includesAllLanguages && isComplete)
         for value in values {
             if let index = external.firstIndex(where: { $0.url == value.url }) {
                 var updated = value; updated.id = external[index].id; external[index] = updated
@@ -170,17 +182,42 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
             let a = $0.element.match?.rank ?? 2, b = $1.element.match?.rank ?? 2
             return a == b ? $0.offset < $1.offset : a < b
         }.map(\.element)
-        isFindingSubtitles = false
-        subtitleStatus = values.isEmpty ? "No subtitle results were found for this episode." : nil
+        if isComplete { isFindingSubtitles = false }
+        subtitleStatus = external.isEmpty && isComplete ? "No subtitle results were found for this episode." : nil
         if !userChoseSubtitle { applyPreferredSubtitles() }
     }
+    func beginSubtitleSearch(_ providers: [SubtitleProvider]) {
+        isFindingSubtitles = true; subtitleStatus = nil
+        providerStatuses = providers.map { .init(id: $0.id, name: $0.name) }
+        let enabled = Set(providers.map(\.id))
+        external.removeAll { $0.providerID.map { !enabled.contains($0) } ?? false }
+    }
+    func receiveProvider(_ result: SubtitleProviderResult) {
+        if let index = providerStatuses.firstIndex(where: { $0.id == result.id }) {
+            providerStatuses[index].count = result.tracks.count; providerStatuses[index].failed = result.failed
+        }
+        external.removeAll { track in track.providerID == result.id && !result.tracks.contains(where: { $0.url == track.url }) }
+        addOnlineSubtitles(result.tracks, isComplete: false)
+    }
+    func failSubtitleSearch() {
+        for index in providerStatuses.indices where providerStatuses[index].count == nil { providerStatuses[index].failed = true }
+        isFindingSubtitles = false
+        subtitleStatus = "Online subtitles are unavailable. Try again or choose an existing track."
+    }
     func addPreferredCachedSubtitle(_ value: CachedSubtitle) {
+        providerStatuses = []
         cached.removeAll { $0.id == value.id }; cached.append(value)
         isFindingSubtitles = false
         if !userChoseSubtitle { applyPreferredSubtitles() }
     }
     private func applyPreferredSubtitles() {
         guard TrackLanguage.normalized(preferredSubtitle) != nil else { return }
+        if let savedSelection {
+            if savedSelection == "off" { off(userInitiated: false); return }
+            if let option = embedded.first(where: { "embedded:" + $0.displayName == savedSelection }) { selectEmbedded(option, userInitiated: false); return }
+            if let value = cached.first(where: { $0.id == savedSelection }) { selectCached(value, userInitiated: false); return }
+            if let value = external.first(where: { $0.id == savedSelection }) { selectExternal(value, userInitiated: false); return }
+        }
         if let option = embedded.first(where: { Self.matches($0, language: preferredSubtitle) }) { selectEmbedded(option, userInitiated: false) }
         else {
             let saved = cached.filter { TrackLanguage.matches($0.language, preferred: preferredSubtitle) }.min { ($0.match?.rank ?? 2) < ($1.match?.rank ?? 2) }
@@ -215,15 +252,18 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         guard let group = subtitleGroup else { return }
         requestedSubtitle = option
         if let item = player?.currentItem, item.status == .readyToPlay { item.select(option, in: group) }; selectedSubtitle = "embedded:" + option.displayName
+        if userInitiated { rememberSelection(selectedSubtitle) }
     }
     func selectCached(_ value: CachedSubtitle, userInitiated: Bool = true) {
         guard value.releaseKey == releaseKey else { error = "These subtitles belong to another playback release."; return }
-        off(userInitiated: userInitiated); cues = value.cues; subtitleCues = value.cues; selectedSubtitle = value.id
+        off(userInitiated: false); userChoseSubtitle = userChoseSubtitle || userInitiated
+        cues = value.cues; subtitleCues = value.cues; selectedSubtitle = value.id
         if !cached.contains(where: { $0.id == value.id }) { cached.append(value) }
         restoreTiming(); refreshText()
+        if userInitiated { rememberSelection(value.id) }
     }
     func selectExternal(_ value: StreamSubtitle, userInitiated: Bool = true) {
-        off(userInitiated: userInitiated); selectedSubtitle = value.id
+        off(userInitiated: false); userChoseSubtitle = userChoseSubtitle || userInitiated; selectedSubtitle = value.id
         isLoadingSubtitle = true
         let currentRevision = revision; let id = episodeID; let key = releaseKey
         selectionTask = Task {
@@ -232,6 +272,7 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
                 guard !Task.isCancelled, revision == currentRevision else { return }
                 cues = result.cues; subtitleCues = result.cues; cached = SubtitleCache.load(id).filter { $0.releaseKey == key }
                 isLoadingSubtitle = false; restoreTiming(); refreshText()
+                if userInitiated { rememberSelection(value.id) }
             } catch {
                 guard !Task.isCancelled, revision == currentRevision else { return }
                 self.error = "Could not load subtitles. Choose another track or subtitle release."
@@ -243,10 +284,15 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         selectionTask?.cancel(); cues = []; subtitleCues = []; text = ""; error = nil; selectedSubtitle = "off"
         timing = .init(); syncAnchor = nil; isLoadingSubtitle = false
         userChoseSubtitle = userChoseSubtitle || userInitiated
+        if userInitiated { rememberSelection("off") }
         requestedSubtitle = nil
         if let group = subtitleGroup, let item = player?.currentItem, item.status == .readyToPlay { item.select(nil, in: group) }
     }
     var canAdjustTiming: Bool { !subtitleCues.isEmpty && !selectedSubtitle.hasPrefix("embedded:") }
+    private func rememberSelection(_ id: String) {
+        savedSelection = id
+        SubtitleTimingStore.select(id, episode: episodeID, release: releaseKey)
+    }
     var selectedSubtitleName: String {
         if selectedSubtitle == "off" { return "Off" }
         if selectedSubtitle.hasPrefix("embedded:") { return String(selectedSubtitle.dropFirst(9)) + " · Embedded" }
@@ -294,9 +340,11 @@ final class PlaybackTracks: NSObject, ObservableObject, AVPlayerItemLegibleOutpu
         if let output { player?.currentItem?.remove(output) }
         if let observer { player?.removeTimeObserver(observer) }
         readinessObserver = nil; requestedAudio = nil; requestedSubtitle = nil
+        sizeObserver = nil; presentationSize = .zero
         output = nil; observer = nil; player = nil; audio = []; embedded = []; external = []; cached = []
         audioGroup = nil; subtitleGroup = nil; audioNotice = nil; subtitleStatus = nil; isFindingSubtitles = false; userChoseSubtitle = false; userChoseAudio = false
         hasAllOnlineResults = false
+        providerStatuses = []
     }
     nonisolated func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString], nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
         let value = strings.map(\.string).joined(separator: "\n")
@@ -343,13 +391,34 @@ struct SubtitleOverlay: View {
     @ObservedObject var tracks: PlaybackTracks
     var controlsVisible = true
     @AppStorage("playback.subtitleSize") private var subtitleSize = 20.0
-    @AppStorage("playback.subtitleBottom") private var subtitleBottom = 70.0
+    @AppStorage("playback.subtitlePosition") private var position = 0.9
+    @AppStorage("playback.subtitleAlignment") private var alignment = "center"
+    @AppStorage("playback.videoFit") private var videoFit = "fit"
     @ScaledMetric(relativeTo: .body) private var scaledSize = 20.0
+    @State private var textHeight: CGFloat = 30
     var body: some View {
-        VStack { Spacer(); if !tracks.text.isEmpty {
-            Text(tracks.text).font(.system(size: scaledSize * subtitleSize / 20, weight: .semibold)).multilineTextAlignment(.center)
-                .foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4)
-                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5)).padding(.bottom, max(subtitleBottom, controlsVisible ? 170 : 20))
-        } }.padding(.horizontal, 16).allowsHitTesting(false).accessibilityHidden(true)
+        GeometryReader { geometry in
+            let rect = SubtitlePlacement.videoRect(container: geometry.size, video: tracks.presentationSize, fills: videoFit == "fill")
+            if !tracks.text.isEmpty, rect.width > 24, rect.height > 16 {
+                Text(tracks.text)
+                    .font(.system(size: scaledSize * min(44, max(12, subtitleSize)) / 20, weight: .semibold))
+                    .multilineTextAlignment(alignment == "left" ? .leading : alignment == "right" ? .trailing : .center)
+                    .foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4)
+                    .background {
+                        GeometryReader { text in
+                            Color.clear.preference(key: SubtitleHeightKey.self, value: text.size.height)
+                        }
+                    }
+                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
+                    .onPreferenceChange(SubtitleHeightKey.self) { textHeight = $0 }
+                    .frame(width: rect.width - 24, alignment: alignment == "left" ? .leading : alignment == "right" ? .trailing : .center)
+                    .position(x: rect.midX, y: SubtitlePlacement.centerY(fraction: position, rect: rect, textHeight: textHeight,
+                        controlsBottom: controlsVisible ? geometry.size.height - 160 : nil))
+            }
+        }.clipped().allowsHitTesting(false).accessibilityHidden(true)
     }
+}
+private struct SubtitleHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 30
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

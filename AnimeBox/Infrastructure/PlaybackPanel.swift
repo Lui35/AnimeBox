@@ -7,33 +7,29 @@ enum PlaybackPanelTab: String, CaseIterable, Identifiable {
     var icon: String { switch self { case .subtitles: "captions.bubble"; case .audio: "waveform"; case .sources: "rectangle.stack"; case .playback: "slider.horizontal.3" } }
 }
 
-struct PlaybackPanelLauncher<Panel: View>: View {
-    @ViewBuilder let panel: (PlaybackPanelTab) -> Panel
+struct PlaybackPanelLauncher: View {
+    let onSelect: (PlaybackPanelTab) -> Void
     var onInteraction: (Bool) -> Void = { _ in }
-    @State private var selected: PlaybackPanelTab?
     var body: some View {
         HStack(spacing: 8) {
             ForEach(PlaybackPanelTab.allCases) { tab in
-                Button { onInteraction(true); selected = tab } label: {
+                Button { onInteraction(true); onSelect(tab) } label: {
                     VStack(spacing: 4) {
                         Image(systemName: tab.icon).font(.body.weight(.semibold))
                         Text(tab.rawValue).font(.caption2.weight(.semibold))
                     }.frame(maxWidth: .infinity, minHeight: 48)
                 }.accessibilityLabel("Open \(tab.rawValue.lowercased()) panel")
             }
-        }
-        .buttonStyle(.plain).foregroundStyle(.white)
-        .padding(6).background(CloudTheme.ink.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
-        .overlay { RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.12)) }
-        .sheet(item: $selected, onDismiss: { onInteraction(false) }) { tab in
-            panel(tab).presentationDetents([.large]).presentationDragIndicator(.visible)
-        }
+        }.buttonStyle(.plain).foregroundStyle(.white)
+            .padding(6).background(CloudTheme.ink.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
+            .overlay { RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.12)) }
     }
 }
 
 /// AnimeBox-owned controls over the existing playback engine, shared by inline and fullscreen.
 struct PlaybackPanel: View {
     @Environment(\.dismiss) private var dismiss
+    var close: (() -> Void)? = nil
     @ObservedObject var tracks: PlaybackTracks
     let player: AVPlayer
     let title: String
@@ -55,26 +51,40 @@ struct PlaybackPanel: View {
     @State var tab: PlaybackPanelTab
     @State private var subtitleFilter = ""
     @State private var showSubtitleAdjustments = false
+    @State private var showEmbedded = false
     @State private var languageFilter = "all"
+    @State private var providerFilter = "all"
+    @FocusState private var filterFocused: Bool
     @State private var syncFrame: SyncFrame?
     @State private var speed: Float = 1
     @State private var shouldResumeAfterSync = false
     @AppStorage("playback.videoFit") private var videoFit = "fit"
     @AppStorage("playback.subtitleSize") private var subtitleSize = 20.0
-    @AppStorage("playback.subtitleBottom") private var subtitleBottom = 70.0
-    @AppStorage("playback.subtitleAddonEnabled") private var addonEnabled = true
+    @AppStorage("playback.subtitlePosition") private var subtitlePosition = 0.9
+    @AppStorage("playback.subtitleAlignment") private var subtitleAlignment = "center"
+    @AppStorage("playback.subtitleReplayOnChange") private var replayOnChange = false
+    @ObservedObject private var addons = AddonStore.shared
+    private var addonEnabled: Bool { addons.installed.contains { $0.kind == .subtitles && $0.enabled } }
     var body: some View {
         VStack(spacing: 0) {
+          if let frame = syncFrame {
+            SubtitleLineSyncView(tracks: tracks, frame: frame, finish: finishSync)
+          } else {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("NOW PLAYING").font(.caption.weight(.bold)).tracking(2).foregroundStyle(CloudTheme.amber)
-                    Text(title).font(.title3.bold())
-                    Text(releaseName).font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(2)
+                    Text(title).font(.subheadline.bold()).lineLimit(1)
+                    Text(releaseName).font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).background(.white.opacity(0.08), in: Circle()) }
+                if tab == .subtitles {
+                    Button { showSubtitleAdjustments.toggle(); filterFocused = false } label: {
+                        Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Subtitle sync and appearance")
+                }
+                Button { dismissPanel() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).background(.white.opacity(0.08), in: Circle()) }
                     .accessibilityLabel("Close playback panel")
-            }.padding(20)
+            }.padding(.horizontal, 16).padding(.vertical, 10)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -93,15 +103,18 @@ struct PlaybackPanel: View {
             }.padding(.bottom, 16)
             Divider().overlay(.white.opacity(0.08))
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 12) {
                     switch tab {
                     case .subtitles: subtitleContent
                     case .audio: audioContent
                     case .sources: sourceContent
                     case .playback: videoContent
                     }
-                }.padding(20)
-            }
+                }.padding(16)
+            }.scrollDismissesKeyboard(.interactively)
+                .id(tab.rawValue + (showSubtitleAdjustments ? ":tools" : ":results"))
+                .accessibilityIdentifier("playback-inspector-results")
+          }
         }
         .foregroundStyle(.white).background(CloudTheme.ink).tint(CloudTheme.amber).buttonStyle(.plain)
         .preferredColorScheme(.dark)
@@ -109,64 +122,75 @@ struct PlaybackPanel: View {
         .task(id: tab) {
             if tab == .subtitles, !tracks.hasAllOnlineResults, addonEnabled, !tracks.isFindingSubtitles { findSubtitles() }
         }
-        .sheet(item: $syncFrame, onDismiss: {
-            if shouldResumeAfterSync, player.currentItem != nil { player.play() }
-            shouldResumeAfterSync = false
-        }) { frame in
-            SubtitleLineSyncView(tracks: tracks, frame: frame)
-        }
+        .onDisappear { finishSync() }
     }
 
     @ViewBuilder private var subtitleContent: some View {
-        choice("Off", detail: "Disable captions", selected: tracks.selectedSubtitle == "off") { tracks.off() }
-        Text("Active · " + tracks.selectedSubtitleName).font(.caption).foregroundStyle(CloudTheme.muted)
-        Button { showSubtitleAdjustments.toggle() } label: {
-            HStack {
-                Label("Sync & appearance", systemImage: "slider.horizontal.3")
-                Spacer()
-                Image(systemName: showSubtitleAdjustments ? "chevron.up" : "chevron.down")
-            }.font(.headline).frame(minHeight: 44).contentShape(Rectangle())
-        }.accessibilityLabel("Sync & appearance").accessibilityValue(showSubtitleAdjustments ? "Expanded" : "Collapsed")
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Active subtitles").font(.caption).foregroundStyle(CloudTheme.muted)
+                Text(tracks.selectedSubtitleName).font(.subheadline.weight(.semibold)).lineLimit(2)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if tracks.isLoadingSubtitle { ProgressView().accessibilityLabel("Loading selected subtitles") }
+            Button("Off") { tracks.off() }.frame(minWidth: 44, minHeight: 44).foregroundStyle(CloudTheme.amber)
+        }
         if showSubtitleAdjustments {
-            VStack(alignment: .leading, spacing: 20) { subtitleAdjustments }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        if !tracks.embedded.isEmpty {
-            heading("In this video", detail: "Embedded tracks use this release’s timeline.")
-            ForEach(Array(tracks.embedded.enumerated()), id: \.offset) { _, value in
-                choice(value.displayName, detail: "Embedded", selected: tracks.selectedSubtitle == "embedded:" + value.displayName) { tracks.selectEmbedded(value) }
-            }
-        }
-        if !pcSubtitles.isEmpty {
-            heading("From Home PC", detail: "Text tracks extracted from the selected video.")
-            ForEach(pcSubtitles) { value in
-                choice(value.name, detail: "PC text track", selected: tracks.selectedSubtitle == "pc:\(value.index)") { selectPCSubtitle?(value) }
-            }
-        }
-        heading("Online results · \(tracks.external.count)", detail: "Choose a different subtitle release if its edit does not match. Matching hints do not guarantee synchronization.")
-        if !tracks.external.isEmpty {
-            Picker("Language", selection: $languageFilter) {
-                Text("All languages").tag("all")
-                ForEach(Array(Set(tracks.external.map { TrackLanguage.normalized($0.lang) ?? $0.lang })).sorted(), id: \.self) { language in Text(TrackLanguage.name(language)).tag(language) }
-            }.pickerStyle(.menu).frame(minHeight: 44)
-        }
-        HStack {
-            TextField("Filter subtitle results", text: $subtitleFilter).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .accessibilityLabel("Filter subtitle results")
-            if tracks.isFindingSubtitles { ProgressView() }
+            Button("Back to subtitle results") { showSubtitleAdjustments = false }.frame(minHeight: 44)
+            subtitleAdjustments
+        } else {
+            HStack(spacing: 8) {
+                TextField("Filter subtitle results", text: $subtitleFilter).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityLabel("Filter subtitle results").focused($filterFocused).submitLabel(.done).onSubmit { filterFocused = false }
+                if tracks.isFindingSubtitles { ProgressView() }
                 Button(action: findSubtitles) { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }
-                .disabled(tracks.isFindingSubtitles || !addonEnabled).accessibilityLabel("Find online subtitles")
-        }.padding(.leading, 14).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-        if !addonEnabled { Text("Enable OpenSubtitles in Settings → Add-ons to search online.").font(.footnote).foregroundStyle(CloudTheme.muted) }
-        ForEach(tracks.external.filter { matchesFilter($0.name ?? "", language: $0.lang) }) { value in
-            choice(TrackLanguage.name(value.lang) + " · " + (value.name ?? "Subtitle \(resultNumber(value.id))"),
-                   detail: value.match?.label ?? "Provided by playback source", selected: tracks.selectedSubtitle == value.id) { tracks.selectExternal(value) }
+                    .disabled(tracks.isFindingSubtitles || !addonEnabled).accessibilityLabel("Find online subtitles")
+            }.padding(.leading, 12).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+            HStack {
+                Picker("Language", selection: $languageFilter) {
+                    Text("All languages").tag("all")
+                    ForEach(Array(Set(tracks.external.map { TrackLanguage.normalized($0.lang) ?? $0.lang })).sorted(), id: \.self) { language in Text(TrackLanguage.name(language)).tag(language) }
+                }.labelsHidden().accessibilityLabel("Filter subtitle language")
+                Spacer(minLength: 8)
+                Picker("Provider", selection: $providerFilter) {
+                    Text("All providers").tag("all")
+                    ForEach(addons.installed.filter { $0.kind == .subtitles }) { addon in Text(addon.name).tag(addon.id) }
+                }.labelsHidden().accessibilityLabel("Filter subtitle provider")
+            }.pickerStyle(.menu).frame(minHeight: 44)
+            if !tracks.providerStatuses.isEmpty {
+                Menu {
+                    ForEach(tracks.providerStatuses) { status in Text(status.name + " · " + status.label) }
+                } label: {
+                    Label("\(tracks.external.count) results · \(tracks.providerStatuses.filter { $0.count != nil || $0.failed }.count)/\(tracks.providerStatuses.count) sources finished", systemImage: "network")
+                        .font(.caption).frame(minHeight: 44)
+                }.accessibilityLabel("Subtitle provider status")
+            }
+            ForEach(tracks.external.filter { matchesFilter($0.name ?? "", language: $0.lang) && (providerFilter == "all" || $0.providerID == providerFilter) }) { value in
+                choice(TrackLanguage.name(value.lang) + " · " + (value.name ?? "Subtitle \(resultNumber(value.id))"),
+                    detail: [value.providerName, value.match?.label ?? "Provided by playback source"].compactMap { $0 }.joined(separator: " · "),
+                    selected: tracks.selectedSubtitle == value.id, compact: true) { filterFocused = false; tracks.selectExternal(value) }
+            }
+            ForEach(tracks.cached.filter { value in !tracks.external.contains { $0.id == value.id } && matchesFilter(value.name ?? "", language: value.language) && (providerFilter == "all" || value.providerID == providerFilter) }) { value in
+                choice(TrackLanguage.name(value.language) + " · " + (value.name ?? "Saved subtitle"),
+                    detail: [value.providerName, "Saved", value.match?.label ?? "Text track"].compactMap { $0 }.joined(separator: " · "),
+                    selected: tracks.selectedSubtitle == value.id, compact: true) { filterFocused = false; tracks.selectCached(value) }
+            }
+            if tracks.external.isEmpty && tracks.cached.isEmpty && !tracks.isFindingSubtitles {
+                Text(addonEnabled ? "No online results yet. Search again or choose an embedded track." : "Enable subtitle providers in Settings → Add-ons.")
+                    .font(.footnote).foregroundStyle(CloudTheme.muted)
+            }
+            if let status = tracks.subtitleStatus { Text(status).font(.footnote).foregroundStyle(CloudTheme.muted) }
+            Button { showEmbedded.toggle() } label: {
+                HStack { Text("In this video · \(tracks.embedded.count + pcSubtitles.count) tracks"); Spacer(); Image(systemName: showEmbedded ? "chevron.up" : "chevron.down") }.font(.subheadline).frame(minHeight: 44)
+            }
+            if showEmbedded {
+                ForEach(Array(tracks.embedded.enumerated()), id: \.offset) { _, value in
+                    choice(value.displayName, detail: "Embedded", selected: tracks.selectedSubtitle == "embedded:" + value.displayName) { tracks.selectEmbedded(value) }
+                }
+                ForEach(pcSubtitles) { value in
+                    choice(value.name, detail: "Home PC", selected: tracks.selectedSubtitle == "pc:\(value.index)") { selectPCSubtitle?(value) }
+                }
+            }
         }
-        ForEach(tracks.cached.filter { value in !tracks.external.contains { $0.id == value.id } && matchesFilter(value.name ?? "", language: value.language) }) { value in
-            choice(TrackLanguage.name(value.language) + " · " + (value.name ?? "Saved subtitle"), detail: "Saved on this phone · " + (value.match?.label ?? "Text track"), selected: tracks.selectedSubtitle == value.id) { tracks.selectCached(value) }
-        }
-        if tracks.external.isEmpty && tracks.cached.isEmpty && !tracks.isFindingSubtitles { Text("Search to see the available results for this episode.").font(.footnote).foregroundStyle(CloudTheme.muted) }
-        if let status = tracks.subtitleStatus { Text(status).font(.footnote).foregroundStyle(CloudTheme.muted) }
-        if tracks.isLoadingSubtitle { ProgressView("Loading selected subtitles…") }
         if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.amber) }
     }
     @ViewBuilder private var subtitleAdjustments: some View {
@@ -191,18 +215,29 @@ struct PlaybackPanel: View {
                 if abs(tracks.timing.rate - 1) > 0.00001 { Text(String(format: "Timing rate %.4f×", tracks.timing.rate)).font(.caption.monospacedDigit()) }
             }.padding(16).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
         }
+        Toggle("Replay five seconds when switching", isOn: $replayOnChange).font(.footnote)
         heading("Appearance", detail: "Shared by normal, Anime4K and PC playback.")
         VStack(alignment: .leading, spacing: 12) {
             Text("Text size · \(Int(subtitleSize))")
-            Slider(value: $subtitleSize, in: 16...36, step: 1).accessibilityLabel("Subtitle text size")
-            Text("Bottom spacing · \(Int(subtitleBottom))")
-            Slider(value: $subtitleBottom, in: 20...160, step: 5).accessibilityLabel("Subtitle bottom spacing")
+            Slider(value: $subtitleSize, in: 12...44, step: 1).accessibilityLabel("Subtitle text size")
+            Text("Vertical position · \(Int(subtitlePosition * 100))%")
+            Slider(value: $subtitlePosition, in: 0.05...0.95, step: 0.01).accessibilityLabel("Subtitle vertical position")
+            HStack {
+                Button("Top") { subtitlePosition = 0.12 }.frame(maxWidth: .infinity, minHeight: 44)
+                Button("Middle") { subtitlePosition = 0.5 }.frame(maxWidth: .infinity, minHeight: 44)
+                Button("Bottom") { subtitlePosition = 0.9 }.frame(maxWidth: .infinity, minHeight: 44)
+            }
+            Picker("Text alignment", selection: $subtitleAlignment) {
+                Text("Left").tag("left"); Text("Center").tag("center"); Text("Right").tag("right")
+            }.pickerStyle(.segmented)
+            Button("Reset appearance") { subtitleSize = 20; subtitlePosition = 0.9; subtitleAlignment = "center" }.frame(minHeight: 44)
+            Text("Placement follows the video picture, including letterboxing. Changes are visible in the live preview.").font(.caption).foregroundStyle(CloudTheme.muted)
         }.padding(16).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
     }
     @ViewBuilder private var audioContent: some View {
         heading("Audio tracks", detail: "Japanese is preferred when available. Your selection stays in control.")
         if let selectPCAudio {
-            ForEach(pcAudio) { value in choice(value.name, detail: "Home PC", selected: selectedPCAudio == value.index) { selectPCAudio(value); dismiss() } }
+            ForEach(pcAudio) { value in choice(value.name, detail: "Home PC", selected: selectedPCAudio == value.index) { selectPCAudio(value); dismissPanel() } }
         } else {
             ForEach(Array(tracks.audio.enumerated()), id: \.offset) { _, value in
                 choice(value.displayName, detail: "In this video", selected: tracks.selectedAudio == value.displayName) { tracks.selectAudio(value) }
@@ -216,7 +251,7 @@ struct PlaybackPanel: View {
         if sources.isEmpty { Text("Playing a saved copy on this phone.").foregroundStyle(CloudTheme.muted) }
         ForEach(Array(sources.enumerated()), id: \.element.id) { index, value in
             choice(value.title.isEmpty ? "Source \(index + 1)" : value.title,
-                   detail: value.filename ?? "Direct video", selected: value.id == selectedSourceID) { dismiss(); selectSource(value) }
+                   detail: value.filename ?? "Direct video", selected: value.id == selectedSourceID) { dismissPanel(); selectSource(value) }
         }
     }
     @ViewBuilder private var videoContent: some View {
@@ -241,16 +276,16 @@ struct PlaybackPanel: View {
                 ForEach(Anime4KPlaybackMode.allCases) { mode in Text(mode.fullDisplayName).tag(mode.rawValue) }
             }.pickerStyle(.menu).frame(minHeight: 44)
         }
-        if let playOnPC { Button("Enhance on Home PC") { dismiss(); playOnPC() }.frame(minHeight: 44) }
-        if isEnhanced, let useOriginal { Button("Use original video") { dismiss(); useOriginal() }.frame(minHeight: 44) }
+        if let playOnPC { Button("Enhance on Home PC") { dismissPanel(); playOnPC() }.frame(minHeight: 44) }
+        if isEnhanced, let useOriginal { Button("Use original video") { dismissPanel(); useOriginal() }.frame(minHeight: 44) }
     }
     private func heading(_ title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 6) { Text(title).font(.headline); Text(detail).font(.footnote).foregroundStyle(CloudTheme.muted) }
     }
-    private func choice(_ title: String, detail: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func choice(_ title: String, detail: String, selected: Bool, compact: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) { Text(title).font(.subheadline.weight(.semibold)); Text(detail).font(.caption).foregroundStyle(CloudTheme.muted) }
+                VStack(alignment: .leading, spacing: 6) { Text(title).font(.subheadline.weight(.semibold)).lineLimit(compact && !selected ? 2 : nil); Text(detail).font(.caption).foregroundStyle(CloudTheme.muted) }
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? CloudTheme.amber : CloudTheme.muted)
             }.padding(16).frame(maxWidth: .infinity, minHeight: 56)
@@ -258,6 +293,11 @@ struct PlaybackPanel: View {
                 .overlay { RoundedRectangle(cornerRadius: 16).stroke(selected ? CloudTheme.amber.opacity(0.6) : .white.opacity(0.08)) }
                 .contentShape(RoundedRectangle(cornerRadius: 16))
         }.accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+    private func dismissPanel() { finishSync(); if let close { close() } else { dismiss() } }
+    private func finishSync() {
+        if shouldResumeAfterSync, player.currentItem != nil { player.play() }
+        shouldResumeAfterSync = false; syncFrame = nil
     }
     private func resultNumber(_ id: String) -> Int { (tracks.external.firstIndex { $0.id == id } ?? 0) + 1 }
     private func matchesFilter(_ name: String, language: String) -> Bool {
@@ -275,34 +315,38 @@ struct PlaybackPanel: View {
 
 struct SyncFrame: Identifiable { let id = UUID(); var time: Double; var drift: Bool }
 private struct SubtitleLineSyncView: View {
-    @Environment(\.dismiss) private var dismiss
     @ObservedObject var tracks: PlaybackTracks
     let frame: SyncFrame
+    let finish: () -> Void
     @State private var query = ""
     private var lines: [SubtitleCue] {
         let rows = tracks.subtitleCues.filter { query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) }
         return Array(rows.sorted { abs($0.start - tracks.timing.subtitleTime(at: frame.time)) < abs($1.start - tracks.timing.subtitleTime(at: frame.time)) }.prefix(80))
     }
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text("Video paused at \(PlaybackTimeFormatter.string(frame.time)). Select the line spoken at this moment.")
-                    TextField("Search subtitle text", text: $query).accessibilityLabel("Search subtitle text")
-                    if let error = tracks.error { Text(error).foregroundStyle(CloudTheme.amber) }
-                }
-                Section("Nearest lines · search to find others") {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(frame.drift ? "Correct drift" : "Sync to dialogue").font(.headline)
+                Spacer()
+                Button("Back", action: finish).frame(minWidth: 44, minHeight: 44)
+            }
+            Text("Video paused at \(PlaybackTimeFormatter.string(frame.time)). Select the line spoken at this moment.").font(.footnote).foregroundStyle(CloudTheme.muted)
+            TextField("Search subtitle text", text: $query).accessibilityLabel("Search subtitle text").padding(12).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.amber) }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, cue in
                         Button {
-                            if tracks.align(cue: cue, at: frame.time, correctDrift: frame.drift) { dismiss() }
+                            if tracks.align(cue: cue, at: frame.time, correctDrift: frame.drift) { finish() }
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) { Text(cue.text).foregroundStyle(.white); Text(PlaybackTimeFormatter.string(cue.start)).font(.caption.monospacedDigit()).foregroundStyle(CloudTheme.muted) }.padding(.vertical, 8)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(cue.text).foregroundStyle(.white)
+                                Text(PlaybackTimeFormatter.string(cue.start)).font(.caption.monospacedDigit()).foregroundStyle(CloudTheme.muted)
+                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
                         }
                     }
                 }
-            }.scrollContentBackground(.hidden).background(CloudTheme.ink)
-                .navigationTitle(frame.drift ? "Correct drift" : "Sync to dialogue").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-        }.preferredColorScheme(.dark).tint(CloudTheme.amber)
+            }
+        }.padding(16).background(CloudTheme.ink).tint(CloudTheme.amber)
     }
 }

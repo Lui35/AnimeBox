@@ -21,9 +21,19 @@ final class InterfaceUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         capture(app, "Settings")
         app.swipeUp()
-        XCTAssertTrue(app.staticTexts["AIOStreams"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["OpenSubtitles v3"].exists)
-        capture(app, "Add-ons settings")
+        let addons = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add-ons")).firstMatch
+        XCTAssertTrue(addons.waitForExistence(timeout: 5)); addons.tap()
+        XCTAssertTrue(app.navigationBars["Add-ons"].waitForExistence(timeout: 5))
+        for name in ["AIOStreams", "OpenSubtitles v3", "SubSense", "OpenSubtitles v3+"] {
+            let toggle = app.switches["Enable " + name]
+            for _ in 0..<4 { if toggle.isHittable { break }; app.swipeUp() }
+            XCTAssertTrue(toggle.exists, app.debugDescription)
+            if name == "SubSense" || name == "OpenSubtitles v3+" {
+                toggle.tap(); XCTAssertEqual(toggle.value as? String, "0")
+                toggle.tap(); XCTAssertEqual(toggle.value as? String, "1")
+            }
+        }
+        capture(app, "Installed add-ons and independent toggles")
         capture(app, "Settings storage and about")
     }
     @MainActor func testCompactCatchUpEpisodeRowsAndSearch() {

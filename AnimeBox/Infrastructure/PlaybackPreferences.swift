@@ -3,7 +3,7 @@ import Foundation
 enum PlaybackPreferences {
     static func audioLanguage(defaults: UserDefaults = .standard) -> String { defaults.string(forKey: "playback.audioLanguage") ?? "ja" }
     static func subtitleLanguage(defaults: UserDefaults = .standard) -> String { defaults.string(forKey: "playback.subtitleLanguage") ?? "ar" }
-    static var subtitleAddonEnabled: Bool { UserDefaults.standard.object(forKey: "playback.subtitleAddonEnabled") as? Bool ?? true }
+    static var subtitleAddonEnabled: Bool { !AddonConfiguration.enabledSubtitleProviders.isEmpty }
 }
 
 enum TrackLanguage {

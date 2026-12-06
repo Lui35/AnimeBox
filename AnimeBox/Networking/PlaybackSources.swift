@@ -41,6 +41,8 @@ struct StreamSubtitle: Decodable, Hashable, Identifiable, Sendable {
     var lang: String
     var name: String? = nil
     var match: SubtitleMatch? = nil
+    var providerID: String? = nil
+    var providerName: String? = nil
 }
 
 enum SubtitleMatch: String, Codable, Sendable {
