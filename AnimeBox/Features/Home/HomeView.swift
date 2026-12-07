@@ -142,7 +142,7 @@ private struct NewEpisodeCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            RemoteArtwork(url: anime.imageURL)
+            AnimeArtwork(anime: anime)
                 .frame(width: 158, height: 218)
                 .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
                 .accessibilityHidden(true)
@@ -196,7 +196,7 @@ private struct ContinueWatchingCard: View {
         ZStack(alignment: .bottomLeading) {
             NavigationLink(value: anime) {
                 ZStack {
-                    RemoteArtwork(url: anime.imageURL)
+                    AnimeArtwork(anime: anime, usesBackground: true)
                     LinearGradient(colors: [.clear, CloudTheme.ink.opacity(0.28), CloudTheme.ink], startPoint: .top, endPoint: .bottom)
                 }
                 .frame(height: 440)

@@ -10,6 +10,8 @@ struct AnimeDetailView: View {
     let anime: Anime
     let library: LibraryStore
     @State private var detail: AnimeDetail?
+    @ObservedObject private var addons = AddonStore.shared
+    @State private var addonRating: Double?
     @State private var isLoading = true
     @State private var selectedEpisode: Episode?
     @State private var showingDownloadSelection = false
@@ -66,6 +68,13 @@ struct AnimeDetailView: View {
         }
         .confirmAnimeDownloadRemoval($deletingDownloads, downloads: model.downloads)
         .task { await load() }
+        .task(id: addons.metadataManifest) {
+            addonRating = nil
+            guard let manifest = addons.metadataManifest else { return }
+            let result = await AddonMetadataClient.shared.series(anime, manifest: manifest)
+            guard !Task.isCancelled else { return }
+            addonRating = result?.rating
+        }
         .sheet(isPresented: $showingDownloadSelection) {
             DownloadSelectionView(downloads: model.downloads, library: library, anime: anime, catalog: detail?.episodes ?? [])
         }
@@ -86,6 +95,11 @@ struct AnimeDetailView: View {
             artworkHeight: verticalSizeClass == .compact ? 430 : 520,
             topInset: topInset
         ) {
+            if let addonRating {
+                Label("\(addonRating.formatted(.number.precision(.fractionLength(0...1))))/10 · AIO Metadata", systemImage: "star.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CloudTheme.muted)
+            }
             HStack(spacing: 12) {
                 if let episodes = detail?.episodes, let next = model.playbackProgress.episodeToContinue(in: episodes, library: library) ?? episodes.last {
                     Button { selectedEpisode = next } label: {
@@ -416,7 +430,7 @@ struct AnimeDetailHero<Actions: View>: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            RemoteArtwork(url: cachedArtworkURL ?? anime.imageURL)
+            AnimeArtwork(anime: anime, cachedArtworkURL: cachedArtworkURL)
                 .frame(height: artworkHeight)
                 .overlay(alignment: .top) {
                     if topInset > 0 {
@@ -795,8 +809,7 @@ struct PlayerSheet: View {
                 hasSources: !sources.isEmpty,
                 isHomePC: $usesHomePC,
                 continueOriginal: continueOriginalPlayback,
-                settingsMenu: playbackSettingsMenu,
-                panel: { AnyView(playbackPanel($0)) },
+                panel: { AnyView(playbackPanel($0, sidebar: true)) },
                 introSkip: $introSkip,
                 outroSkip: $outroSkip,
                 showingPCSetup: $showingPCSetup,
@@ -932,7 +945,9 @@ struct PlayerSheet: View {
         preferEnhancedDownload || (!bypassHomePC && model.downloads.originalURL(for: episode.id) == nil && model.downloads.enhancedURL(for: episode.id) != nil)
     }
 
-    private var playbackSettingsMenu: some View {
+    private var playbackSettingsMenu: some View { playbackSettingsMenu(showTitle: false) }
+
+    private func playbackSettingsMenu(showTitle: Bool) -> some View {
         Menu {
             PlaybackTrackMenus(tracks: tracks, findSubtitles: { startSubtitleLookup(force: true) })
             if usesHomePC {
@@ -1005,14 +1020,16 @@ struct PlayerSheet: View {
                 if let outroSkip { Text("Next episode timing by \(outroSkip.provider)") }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+            if showTitle {
+                Label("More playback settings", systemImage: "ellipsis.circle").frame(minHeight: 44)
+            } else {
+                Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
         }
-        .accessibilityLabel("Playback settings")
+        .accessibilityLabel(showTitle ? "More playback settings" : "Playback settings")
     }
 
-    private func playbackPanel(_ tab: PlaybackPanelTab) -> some View {
+    private func playbackPanel(_ tab: PlaybackPanelTab, sidebar: Bool = false) -> some View {
         PlaybackPanel(close: { inspectorTab = nil }, tracks: tracks, player: player,
             releaseName: selectedSource?.filename ?? selectedSource?.title ?? (usesHomePC ? "Home PC enhanced playback" : "Saved video"),
             sources: sources, selectedSourceID: selectedSource?.id, selectSource: selectPlaybackSource,
@@ -1031,7 +1048,8 @@ struct PlayerSheet: View {
                 }
             }, isEnhanced: usesHomePC || isPlayingEnhancedCopy,
             playOnPC: HomePCSettings.shared.pairing != nil && !usesHomePC ? { playOnPC(resolution: HomePCSettings.shared.resolution) } : nil,
-            useOriginal: continueOriginalPlayback, tab: tab).id(tab)
+            useOriginal: continueOriginalPlayback, tab: tab, sidebar: sidebar,
+            videoOptions: sidebar && tab == .playback ? AnyView(playbackSettingsMenu(showTitle: true)) : nil).id(tab)
     }
 
     private func selectPlaybackSource(_ source: StreamCandidate) {
@@ -1482,7 +1500,7 @@ final class PlaybackDisplaySleepController: ObservableObject {
     }
 }
 
-private struct FullscreenPlaybackView<SettingsMenu: View>: View {
+private struct FullscreenPlaybackView: View {
     @ObservedObject var tracks: PlaybackTracks
     @Binding var inspectorTab: PlaybackPanelTab?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1492,7 +1510,6 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     var hasSources: Bool
     @Binding var isHomePC: Bool
     let continueOriginal: () -> Void
-    let settingsMenu: SettingsMenu
     let panel: (PlaybackPanelTab) -> AnyView
     @Binding var introSkip: IntroSkipInterval?
     @Binding var outroSkip: IntroSkipInterval?
@@ -1630,6 +1647,23 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                 .transition(.opacity)
             }
         }
+        .overlay {
+            if controlsAreVisible, showExtraControls, let inspectorTab {
+                GeometryReader { geometry in
+                    let landscape = geometry.size.width > geometry.size.height
+                    panel(inspectorTab)
+                        .frame(width: min(480, geometry.size.width * (landscape ? 0.49 : 0.86)))
+                        .frame(height: max(0, geometry.size.height - 58))
+                        .background(alignment: .leading) {
+                            CloudTheme.ink
+                                .frame(width: geometry.safeAreaInsets.leading)
+                                .offset(x: -geometry.safeAreaInsets.leading)
+                        }
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: inspectorTab)
         .sheet(isPresented: $showingPCSetup) { HomePCSetupView() }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsAreVisible)
         .onChange(of: inspectorTab) { _, value in
@@ -1681,10 +1715,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
         let isLandscape = size.width > size.height
         let width = min(360, isLandscape ? size.width * 0.49 : size.width - 24)
         return VStack(alignment: .trailing, spacing: 4) {
-            if let inspectorTab {
-                panel(inspectorTab)
-                    .frame(height: min(250, max(100, size.height - 186)))
-            } else if showSubtitleQuickControls {
+            if showSubtitleQuickControls {
                 FullscreenSubtitleAdjustments(tracks: tracks) { showSubtitleQuickControls = false }
             } else {
                 HStack {
@@ -1697,7 +1728,14 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                         }.buttonStyle(.plain)
                     }
                     Spacer(minLength: 6)
-                    settingsMenu.disabled(!playbackReady)
+                    Button { selectPanel(.playback) } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Playback settings")
+                    .disabled(!playbackReady)
                 }
                 .padding(.leading, 10)
             }

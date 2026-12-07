@@ -48,7 +48,13 @@ final class InterfaceUITests: XCTestCase {
                 toggle.tap(); XCTAssertEqual(toggle.value as? String, "1")
             }
         }
+        let metadata = app.buttons["Configure AIO Metadata"]
+        for _ in 0..<4 { if metadata.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(metadata.isHittable)
         capture(app, "Installed add-ons and independent toggles")
+        metadata.tap()
+        XCTAssertTrue(app.secureTextFields["AIO Metadata manifest URL"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Verify and save"].isEnabled)
     }
     @MainActor func testCompactCatchUpEpisodeRowsAndSearch() {
         continueAfterFailure = false

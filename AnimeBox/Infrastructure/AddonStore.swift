@@ -3,7 +3,7 @@ import Foundation
 import Security
 
 struct InstalledAddon: Codable, Equatable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable { case playback, subtitles }
+    enum Kind: String, Codable, Sendable { case playback, subtitles, metadata }
     var id: String
     var name: String
     var kind: Kind
@@ -21,6 +21,7 @@ struct SubtitleProvider: Identifiable, Sendable {
 enum AddonConfiguration {
     static let storageKey = "addons.installed.v1"
     static let aioID = "aiostreams"
+    static let metadataID = "aiometadata"
     static let openSubtitlesID = "opensubtitles-v3"
     static let subSenseID = "subsense"
     static let openSubtitlesPlusID = "opensubtitles-v3plus"
@@ -29,7 +30,8 @@ enum AddonConfiguration {
         .init(id: aioID, name: "AIOStreams", kind: .playback, enabled: true),
         .init(id: openSubtitlesID, name: "OpenSubtitles v3", kind: .subtitles, enabled: true),
         .init(id: subSenseID, name: "SubSense", kind: .subtitles, enabled: true),
-        .init(id: openSubtitlesPlusID, name: "OpenSubtitles v3+", kind: .subtitles, enabled: true)
+        .init(id: openSubtitlesPlusID, name: "OpenSubtitles v3+", kind: .subtitles, enabled: true),
+        .init(id: metadataID, name: "AIO Metadata", kind: .metadata, enabled: false)
     ] }
     static func defaultManifest(_ id: String) -> URL? {
         if id == openSubtitlesID { return SubtitleAddons.defaultManifest }
@@ -78,6 +80,7 @@ enum AddonConfiguration {
 @MainActor final class AddonStore: ObservableObject {
     static let shared = AddonStore()
     @Published private(set) var installed: [InstalledAddon]
+    private(set) var metadataManifest: URL?
     private let defaults: UserDefaults
     private let saveSecret: (String, String) throws -> Void
     private let deleteSecret: (String) -> Void
@@ -98,6 +101,9 @@ enum AddonConfiguration {
         var value = addon; value.customManifest = true
         value.name = String(value.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
         if value.name.isEmpty { value.name = "Subtitle add-on" }
+        if value.kind == .metadata, !addon.customManifest {
+            value.enabled = true
+        }
         if let index = installed.firstIndex(where: { $0.id == value.id }) { installed[index] = value }
         else { installed.append(value) }
         persist()
@@ -111,7 +117,11 @@ enum AddonConfiguration {
         if id == AddonConfiguration.importedID { SubtitleAddonCredentials.reset() }
         deleteSecret(id); installed.removeAll { $0.id == id }; persist()
     }
-    private func persist() { defaults.set(try? JSONEncoder().encode(installed), forKey: AddonConfiguration.storageKey) }
+    private func persist() {
+        metadataManifest = installed.first { $0.kind == .metadata && $0.enabled }
+            .flatMap { AddonConfiguration.manifest(for: $0) }
+        defaults.set(try? JSONEncoder().encode(installed), forKey: AddonConfiguration.storageKey)
+    }
 }
 
 enum AddonSecrets {

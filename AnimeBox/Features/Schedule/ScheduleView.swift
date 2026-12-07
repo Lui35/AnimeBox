@@ -20,7 +20,7 @@ struct ScheduleView: View {
                             HStack(spacing: 8) {
                                 NavigationLink(value: anime) {
                                     HStack(spacing: 14) {
-                                        RemoteArtwork(url: anime.imageURL).frame(width: 90, height: 122).clipShape(RoundedRectangle(cornerRadius: 16))
+                                        AnimeArtwork(anime: anime).frame(width: 90, height: 122).clipShape(RoundedRectangle(cornerRadius: 16))
                                         VStack(alignment: .leading, spacing: 8) {
                                             Text(anime.name).font(.headline).multilineTextAlignment(.leading)
                                             Text(anime.subtitle).font(.caption).foregroundStyle(CloudTheme.muted)

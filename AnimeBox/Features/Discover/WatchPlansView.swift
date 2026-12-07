@@ -323,7 +323,7 @@ private struct WatchPlanStepsView: View {
                     .accessibilityLabel(complete ? "Step \(number), complete" : "Step \(number)")
                 }
                 if let anime = step.anime {
-                    RemoteArtwork(url: anime.imageURL).frame(width: 40, height: 56)
+                    AnimeArtwork(anime: anime).frame(width: 40, height: 56)
                         .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -471,7 +471,7 @@ private struct PlannerAnimeLabel: View {
     let anime: Anime
     var body: some View {
         HStack(spacing: 14) {
-            RemoteArtwork(url: anime.imageURL).frame(width: 54, height: 72)
+            AnimeArtwork(anime: anime).frame(width: 54, height: 72)
                 .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(anime.name).font(.headline).multilineTextAlignment(.leading)

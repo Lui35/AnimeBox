@@ -142,7 +142,7 @@ struct LibraryView: View {
         return HStack(spacing: 8) {
             NavigationLink(value: anime) {
                 HStack(alignment: .top, spacing: 13) {
-                    RemoteArtwork(url: anime.imageURL).frame(width: 62, height: 88).clipShape(RoundedRectangle(cornerRadius: 10))
+                    AnimeArtwork(anime: anime).frame(width: 62, height: 88).clipShape(RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 7) {
                         Text(anime.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.leading).lineLimit(3)
                         Text([anime.format?.replacingOccurrences(of: "_", with: " "), anime.year].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(CloudTheme.muted)

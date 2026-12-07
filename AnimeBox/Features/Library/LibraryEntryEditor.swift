@@ -26,7 +26,7 @@ struct LibraryEntryEditor: View {
                 Form {
                     Section {
                         HStack(spacing: 14) {
-                            RemoteArtwork(url: anime.imageURL).frame(width: 50, height: 70).clipShape(RoundedRectangle(cornerRadius: 9))
+                            AnimeArtwork(anime: anime).frame(width: 50, height: 70).clipShape(RoundedRectangle(cornerRadius: 9))
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(anime.name).font(.headline)
                                 Text(anime.subtitle).font(.caption).foregroundStyle(CloudTheme.muted)

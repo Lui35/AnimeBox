@@ -23,7 +23,7 @@ struct PosterView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            RemoteArtwork(url: cachedArtworkURL ?? anime.imageURL)
+            AnimeArtwork(anime: anime, cachedArtworkURL: cachedArtworkURL)
                 .aspectRatio(0.7, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(alignment: .topTrailing) {
@@ -53,10 +53,42 @@ struct PosterView: View {
     }
 }
 
+struct AnimeArtwork: View {
+    let anime: Anime
+    var cachedArtworkURL: URL?
+    var usesBackground = false
+    @ObservedObject private var addons = AddonStore.shared
+    @State private var metadata: AddonSeriesMetadata?
+
+    var body: some View {
+        let suppliedArtwork = usesBackground ? metadata?.background ?? metadata?.poster : metadata?.poster
+        RemoteArtwork(url: cachedArtworkURL ?? suppliedArtwork ?? anime.imageURL,
+                      alternateURL: cachedArtworkURL == nil && suppliedArtwork != nil ? anime.imageURL : nil,
+                      usesPrivateCache: cachedArtworkURL == nil && suppliedArtwork != nil)
+            .task(id: lookup) {
+                metadata = nil
+                guard cachedArtworkURL == nil, let manifest = lookup.manifest else { return }
+                let result = await AddonMetadataClient.shared.series(anime, manifest: manifest)
+                guard !Task.isCancelled else { return }
+                metadata = result
+            }
+    }
+
+    private var lookup: MetadataLookup { .init(id: anime.id, format: anime.format, manifest: addons.metadataManifest) }
+
+    private struct MetadataLookup: Hashable {
+        var id: String
+        var format: String?
+        var manifest: URL?
+    }
+}
+
 struct RemoteArtwork: View {
     let url: URL?
     var fallbackFileURL: URL?
     var blurRadius: CGFloat = 0
+    var alternateURL: URL?
+    var usesPrivateCache = false
     @Environment(\.displayScale) private var displayScale
     @State private var phase: ArtworkPhase = .empty
     @State private var reloadToken = 0
@@ -126,16 +158,15 @@ struct RemoteArtwork: View {
             phase = UIImage(contentsOfFile: url.path).map(ArtworkPhase.success) ?? .failure
             return
         }
-        phase = .empty
-        do {
-            let image = try await ArtworkPipeline.shared.image(for: url, size: size, scale: displayScale)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { phase = .success(image) }
-        } catch is CancellationError {
-            // The shared download continues so another visible card can reuse it.
-        } catch {
-            guard !Task.isCancelled else { return }
-            phase = .failure
+        if !usesPrivateCache { phase = .empty }
+        let pipeline = usesPrivateCache ? ArtworkPipeline.privateAddonArtwork : .shared
+        var image = try? await pipeline.image(for: url, size: size, scale: displayScale)
+        if image == nil, let alternateURL, alternateURL != url, !Task.isCancelled {
+            image = try? await ArtworkPipeline.shared.image(for: alternateURL, size: size, scale: displayScale)
+        }
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+            phase = image.map(ArtworkPhase.success) ?? .failure
         }
     }
 
@@ -172,6 +203,7 @@ private enum ArtworkError: Error {
 
 actor ArtworkPipeline {
     static let shared = ArtworkPipeline()
+    static let privateAddonArtwork = ArtworkPipeline(diskCapacity: 0)
     static let didLoadImage = Notification.Name("AnimeBox.ArtworkPipeline.didLoadImage")
 
     private let decodedImages = NSCache<NSString, UIImage>()
@@ -179,13 +211,13 @@ actor ArtworkPipeline {
     private let session: URLSession
     private var dataTasks: [URL: Task<Data, Error>] = [:]
 
-    private init() {
+    private init(diskCapacity: Int = 300 * 1_024 * 1_024) {
         let cache = URLCache(
             memoryCapacity: 48 * 1_024 * 1_024,
-            diskCapacity: 300 * 1_024 * 1_024,
-            diskPath: "anime-box-artwork"
+            diskCapacity: diskCapacity,
+            diskPath: diskCapacity > 0 ? "anime-box-artwork" : nil
         )
-        let configuration = URLSessionConfiguration.default
+        let configuration: URLSessionConfiguration = diskCapacity > 0 ? .default : .ephemeral
         configuration.urlCache = cache
         configuration.requestCachePolicy = .returnCacheDataElseLoad
         configuration.timeoutIntervalForRequest = 20
@@ -253,7 +285,7 @@ actor ArtworkPipeline {
         return try await task.value
     }
 
-    private static func downsample(data: Data, maximumPixelSize: Int) -> UIImage? {
+    static func downsample(data: Data, maximumPixelSize: Int) -> UIImage? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options) else { return nil }
         let thumbnailOptions = [

@@ -57,6 +57,8 @@ struct PlaybackPanel: View {
     var playOnPC: (() -> Void)?
     var useOriginal: (() -> Void)?
     let tab: PlaybackPanelTab
+    var sidebar = false
+    var videoOptions: AnyView?
     @State private var subtitleFilter = ""
     @State private var showSubtitleAdjustments = false
     @State private var requestedOnlineResults = false
@@ -76,12 +78,15 @@ struct PlaybackPanel: View {
     @ObservedObject private var addons = AddonStore.shared
     private var addonEnabled: Bool { addons.installed.contains { $0.kind == .subtitles && $0.enabled } }
     var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: sidebar ? 0 : 16, bottomLeadingRadius: sidebar ? 0 : 16,
+                                           bottomTrailingRadius: 16, topTrailingRadius: 16)
         VStack(spacing: 0) {
             if let frame = syncFrame {
                 SubtitleLineSyncView(tracks: tracks, frame: frame, finish: finishSync)
             } else {
                 HStack(spacing: 4) {
                     Text(tab.rawValue).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("playback-inspector-title")
                     Spacer(minLength: 8)
                     if tab == .subtitles {
                         Button { replay(by: -10) } label: {
@@ -116,8 +121,8 @@ struct PlaybackPanel: View {
         .background(CloudTheme.ink)
         .tint(CloudTheme.cyan)
         .buttonStyle(.plain)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.12)).allowsHitTesting(false) }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.12)).allowsHitTesting(false) }
         .onAppear {
             speed = player?.speed ?? 1
             lastPreviewedSubtitle = tracks.selectedSubtitle
@@ -283,6 +288,7 @@ struct PlaybackPanel: View {
         choice("Fill", detail: "Crop to screen", selected: videoFit == "fill") { videoFit = "fill" }
         if let playOnPC { Button("Enhance on Home PC") { dismissPanel(); playOnPC() }.frame(minHeight: 44) }
         if isEnhanced, let useOriginal { Button("Use original video") { dismissPanel(); useOriginal() }.frame(minHeight: 44) }
+        videoOptions
     }
     private func heading(_ title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 6) { Text(title).font(.headline); Text(detail).font(.footnote).foregroundStyle(CloudTheme.muted) }

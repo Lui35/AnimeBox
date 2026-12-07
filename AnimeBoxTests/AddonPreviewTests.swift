@@ -8,7 +8,8 @@ final class AddonPreviewTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(false, forKey: "playback.subtitleAddonEnabled")
         let values = AddonConfiguration.snapshot(defaults: defaults, legacyManifest: "https://custom.example/private-token/manifest.json")
-        XCTAssertEqual(values.count, 5)
+        XCTAssertEqual(values.count, 6)
+        XCTAssertFalse(values.first { $0.id == AddonConfiguration.metadataID }!.enabled)
         XCTAssertTrue(values.contains { $0.id == AddonConfiguration.subSenseID })
         XCTAssertTrue(values.contains { $0.id == AddonConfiguration.openSubtitlesPlusID })
         XCTAssertTrue(values.filter { $0.kind == .subtitles }.allSatisfy { !$0.enabled })

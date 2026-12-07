@@ -73,7 +73,7 @@ struct CatchUpView: View {
     private func catchUpRow(_ item: CatchUpItem) -> some View {
         NavigationLink(value: item.anime) {
             HStack(spacing: 14) {
-                RemoteArtwork(url: item.anime.imageURL).frame(width: 54, height: 76).clipShape(RoundedRectangle(cornerRadius: 10))
+                AnimeArtwork(anime: item.anime).frame(width: 54, height: 76).clipShape(RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.anime.name).font(.headline).foregroundStyle(.white).lineLimit(2)
                     if item.remaining > 0 { Text("\(item.remaining) to catch up · \(item.watched)/\(item.released) watched").font(.caption).foregroundStyle(CloudTheme.cyan) }

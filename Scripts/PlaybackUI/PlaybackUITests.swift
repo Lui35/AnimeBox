@@ -53,11 +53,14 @@ final class PlaybackUITests: XCTestCase {
         let panel = app.buttons["Open subtitles panel"]
         XCTAssertTrue(panel.waitForExistence(timeout: 15))
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: panel); waitForExpectations(timeout: 15)
-        panel.tap()
-        let refresh = app.buttons["Find online subtitles"]
-        XCTAssertTrue(refresh.exists)
-        let english = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "English sample")).firstMatch
         let results = app.scrollViews["playback-inspector-results"]
+        panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !results.waitForExistence(timeout: 2) {
+            panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+        }
+        let refresh = app.buttons["Find online subtitles"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        let english = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "English sample")).firstMatch
         scrollTo(english, in: results)
         XCTAssertTrue(english.isHittable, app.debugDescription)
     }
@@ -184,7 +187,18 @@ final class PlaybackUITests: XCTestCase {
         XCTAssertTrue(panelClose.waitForExistence(timeout: 5))
         XCTAssertEqual(fullscreenVideo.frame, fullscreenFrame)
         XCTAssertEqual(timeline.frame, baseTimeline)
-        capture(app, "Fullscreen subtitles over the original video")
+        let fullResults = app.scrollViews["playback-inspector-results"]
+        XCTAssertLessThan(fullResults.frame.minX, app.frame.width * 0.15)
+        XCTAssertGreaterThan(fullResults.frame.height, app.frame.height * 0.55)
+        capture(app, "Fullscreen subtitles in the left panel")
+        app.buttons["Open audio panel"].tap()
+        XCTAssertEqual(app.staticTexts["playback-inspector-title"].label, "Audio")
+        XCTAssertGreaterThan(fullResults.frame.height, app.frame.height * 0.55)
+        XCTAssertEqual(fullscreenVideo.frame, fullscreenFrame)
+        XCTAssertEqual(timeline.frame, baseTimeline)
+        app.buttons["Playback settings"].tap()
+        XCTAssertEqual(app.staticTexts["playback-inspector-title"].label, "Video")
+        XCTAssertGreaterThan(fullResults.frame.height, app.frame.height * 0.55)
         panelClose.tap()
         XCTAssertTrue(panelClose.waitForNonExistence(timeout: 5), app.debugDescription)
         app.buttons["Hide extra playback controls"].tap()
@@ -279,7 +293,23 @@ final class PlaybackUITests: XCTestCase {
         scrollTo(english, in: results)
         XCTAssertTrue(english.isHittable, app.debugDescription)
         english.tap()
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "PC enhanced prototype"; shot.lifetime = .keepAlways; add(shot)
+        capture(app, "PC enhanced prototype")
+        app.buttons["Close playback panel"].tap()
+        if app.buttons["Pause"].exists { app.buttons["Pause"].tap() }
+        app.buttons["Enter full screen"].tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        expectation(for: NSPredicate { _, _ in app.frame.width > app.frame.height }, evaluatedWith: app)
+        waitForExpectations(timeout: 15)
+        app.buttons["More playback controls"].tap()
+        let sources = app.buttons["Open sources panel"]
+        XCTAssertTrue(sources.isEnabled)
+        sources.tap()
+        XCTAssertEqual(app.staticTexts["playback-inspector-title"].label, "Sources")
+        XCTAssertLessThan(results.frame.minX, app.frame.width * 0.15)
+        XCTAssertGreaterThan(results.frame.height, app.frame.height * 0.55)
+        capture(app, "Fullscreen sources in the left panel")
+        app.buttons["Exit full screen"].tap()
+        XCUIDevice.shared.orientation = .portrait
         app.buttons["Close player"].tap()
     }
 }

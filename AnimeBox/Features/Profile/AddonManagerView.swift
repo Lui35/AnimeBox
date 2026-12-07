@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 struct AddonManagerView: View {
     @ObservedObject var store: AddonStore
@@ -33,7 +34,10 @@ struct AddonManagerView: View {
 
                         Toggle(addon.name, isOn: Binding(
                             get: { store.installed.first { $0.id == addon.id }?.enabled ?? false },
-                            set: { store.setEnabled(addon.id, $0) }
+                            set: { enabled in
+                                if enabled && addon.kind == .metadata && !addon.customManifest { editing = addon }
+                                else { store.setEnabled(addon.id, enabled) }
+                            }
                         ))
                         .labelsHidden()
                         .frame(minHeight: 44)
@@ -56,11 +60,14 @@ struct AddonManagerView: View {
         .tint(CloudTheme.cyan)
         .navigationTitle("Add-ons").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingAIO) { PlaybackSourceSetupView() }
-        .sheet(item: $editing) { addon in SubtitleAddonEditor(store: store, addon: addon) }
+        .sheet(item: $editing) { addon in ManifestAddonEditor(store: store, addon: addon) }
     }
     private func detail(for addon: InstalledAddon) -> String {
         if addon.kind == .playback {
             return SourceCredentials.load() == nil ? "Playback · Setup required" : "Playback"
+        }
+        if addon.kind == .metadata {
+            return addon.customManifest ? "Posters & ratings" : "Posters & ratings · Setup required"
         }
         return "Subtitles"
     }
@@ -73,23 +80,86 @@ struct AddonManagerView: View {
         case AddonConfiguration.openSubtitlesPlusID: "AddonOpenSubtitlesPlus"
         default: nil
         }
-        return ZStack {
+        return AddonArtwork(manifest: AddonConfiguration.manifest(for: addon), asset: asset, kind: addon.kind)
+    }
+}
+
+private struct AddonArtwork: View {
+    var manifest: URL?
+    var asset: String?
+    var kind: InstalledAddon.Kind
+    @State private var remoteLogo: UIImage?
+    @State private var svg: Data?
+
+    var body: some View {
+        ZStack {
             RoundedRectangle(cornerRadius: 12).fill(CloudTheme.ink)
-            if let asset, let logo = UIImage(named: asset) {
+            if let svg {
+                AddonSVGLogo(data: svg).padding(5)
+            } else if let logo = remoteLogo ?? asset.flatMap({ UIImage(named: $0) }) {
                 Image(uiImage: logo).resizable().scaledToFit().padding(5)
             } else {
-                Image(systemName: addon.kind == .playback ? "play.rectangle.fill" : "captions.bubble.fill")
-                    .foregroundStyle(CloudTheme.cyan)
+                Image(systemName: icon).foregroundStyle(CloudTheme.cyan)
             }
         }
         .frame(width: 52, height: 52)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .accessibilityHidden(true)
+        .task(id: manifest) {
+            remoteLogo = nil
+            svg = nil
+            guard let manifest, let logo = try? await AddonMetadataClient.shared.logo(manifest),
+                  !Task.isCancelled else { return }
+            switch logo {
+            case .bitmap(let image): remoteLogo = image
+            case .svg(let data): svg = data
+            }
+        }
     }
 
+    private var icon: String {
+        switch kind {
+        case .playback: "play.rectangle.fill"
+        case .subtitles: "captions.bubble.fill"
+        case .metadata: "photo.stack.fill"
+        }
+    }
 }
 
-private struct SubtitleAddonEditor: View {
+private struct AddonSVGLogo: UIViewRepresentable {
+    let data: Data
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.isScrollEnabled = false
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        guard context.coordinator.data != data else { return }
+        context.coordinator.data = data
+        // An SVG image cannot execute script or load external resources.
+        view.loadHTMLString("""
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+        <style>html,body{margin:0;width:100%;height:100%}img{width:100%;height:100%;object-fit:contain}</style>
+        <img src="data:image/svg+xml;base64,\(data.base64EncodedString())">
+        """, baseURL: nil)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator { var data: Data? }
+}
+
+private struct ManifestAddonEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: AddonStore
     @State var addon: InstalledAddon
@@ -102,19 +172,37 @@ private struct SubtitleAddonEditor: View {
                 Section("Configuration") {
                     if !addon.isBuiltIn { TextField("Name", text: $addon.name) }
                     SecureField("Manifest URL", text: $link).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        .accessibilityLabel("Subtitle add-on manifest URL")
+                        .accessibilityLabel(addon.kind == .metadata ? "AIO Metadata manifest URL" : "Subtitle add-on manifest URL")
                     Button {
                         checking = true; message = nil
                         Task {
                             defer { checking = false }
                             do {
                                 let url = try SubtitleAddons.manifestURL(link)
-                                try await SubtitleAddons(session: URLSession(configuration: .ephemeral)).validate(url)
+                                if addon.kind == .metadata {
+                                    let manifest = try await AddonMetadataClient.shared.manifest(url, refresh: true)
+                                    guard manifest.behaviorHints?.configurationRequired != true,
+                                          !manifest.metadataTypes(movie: false, identifier: "anilist:1").isEmpty ||
+                                            !manifest.metadataTypes(movie: true, identifier: "anilist:1").isEmpty
+                                    else { throw APIError.badResponse }
+                                } else {
+                                    try await SubtitleAddons(session: URLSession(configuration: .ephemeral)).validate(url)
+                                }
                                 try store.save(addon, manifest: link); dismiss()
-                            } catch { message = "Could not verify this series subtitle add-on. Check its manifest link and connection." }
+                            } catch {
+                                message = addon.kind == .metadata
+                                    ? "Could not verify this metadata add-on. Paste the configured install link that supports AniList IDs."
+                                    : "Could not verify this series subtitle add-on. Check its manifest link and connection."
+                            }
                         }
                     } label: { if checking { ProgressView() } else { Text("Verify and save") } }.disabled(checking || link.isEmpty)
                     if let message { Text(message).font(.footnote).foregroundStyle(CloudTheme.cyan) }
+                }
+                if addon.kind == .metadata {
+                    Section {
+                        Text("Paste your configured AIO Metadata manifest to use its posters, backgrounds and ratings with AnimeBox’s AniList catalog.")
+                            .font(.footnote).foregroundStyle(CloudTheme.muted)
+                    }
                 }
                 if addon.id == AddonConfiguration.subSenseID {
                     Section {
