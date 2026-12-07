@@ -20,6 +20,7 @@ final class AddonMetadataTests: XCTestCase {
             for anime in [Anime(id: "97940", name: "Black Clover"), Anime(id: "235", name: "Detective Conan"), movie] {
                 let addOnMetadata = await client.series(anime, manifest: url)
                 XCTAssertNotNil(addOnMetadata?.rating, anime.name)
+                XCTAssertEqual(addOnMetadata?.imdbURL?.host, "www.imdb.com", anime.name)
                 let poster = try XCTUnwrap(addOnMetadata?.poster, anime.name)
                 let configuration = URLSessionConfiguration.ephemeral
                 let (data, response) = try await URLSession(configuration: configuration).data(from: poster)
@@ -29,6 +30,35 @@ final class AddonMetadataTests: XCTestCase {
         } catch {
             XCTFail("The configured metadata probe did not complete.")
         }
+    }
+
+    @MainActor func testGenericInstallerDetectsMetadataAndSelectsOneProvider() async throws {
+        let suite = "AddonMetadataImport.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var savedSecrets: [String: String] = [:]
+        let store = AddonStore(defaults: defaults, legacyManifest: nil,
+                               saveSecret: { savedSecrets[$1] = $0 }, deleteSecret: { savedSecrets[$0] = nil })
+        let draft = InstalledAddon(id: "custom", name: "Add add-on", kind: .subtitles, enabled: true)
+        let first = try JSONDecoder().decode(AddonManifest.self,
+            from: Data(#"{"name":"AIOMetadata","resources":["meta","subtitles"],"types":["series"],"idPrefixes":["anilist:"]}"#.utf8))
+        let second = try JSONDecoder().decode(AddonManifest.self,
+            from: Data(#"{"name":"Another metadata provider","resources":["meta"],"types":["anime"]}"#.utf8))
+        let url = URL(string: "https://addons.example/private/manifest.json")!
+        try await store.install(first, at: url, draft: draft)
+        XCTAssertTrue(store.installed.first { $0.id == AddonConfiguration.metadataID }?.enabled == true)
+        try await store.install(second, at: url, draft: draft)
+        XCTAssertTrue(store.installed.contains { $0.id == draft.id && $0.kind == .metadata && $0.enabled })
+        XCTAssertFalse(store.installed.first { $0.id == AddonConfiguration.metadataID }?.enabled == true)
+        XCTAssertEqual(savedSecrets[draft.id], url.absoluteString)
+        XCTAssertFalse(String(decoding: defaults.data(forKey: AddonConfiguration.storageKey)!, as: UTF8.self).contains("/private/"))
+    }
+
+    func testSubtitlePreviewUsesTheUncoveredPicture() {
+        let picture = CGRect(x: 30, y: 20, width: 740, height: 350)
+        XCTAssertEqual(SubtitlePlacement.visibleRect(picture, coveredLeadingWidth: 400),
+                       CGRect(x: 400, y: 20, width: 370, height: 350))
+        XCTAssertEqual(SubtitlePlacement.visibleRect(picture, coveredLeadingWidth: 0), picture)
     }
 
     func testManifestLogosAndResourceSpecificRouting() throws {
@@ -57,6 +87,7 @@ final class AddonMetadataTests: XCTestCase {
         let series = await client.series(Anime(id: "97940", name: "Black Clover"), manifest: manifest)
         XCTAssertEqual(series?.poster?.absoluteString, "https://images.example/black-clover.jpg")
         XCTAssertEqual(series?.rating, 8.3)
+        XCTAssertEqual(series?.imdbURL?.absoluteString, "https://www.imdb.com/title/tt7441658/")
         var anime = Anime(id: "199", name: "Spirited Away")
         anime.format = "MOVIE"
         let movie = await client.series(anime, manifest: manifest)
@@ -87,7 +118,7 @@ private final class AddonMetadataFixture: URLProtocol {
             case "/configured/meta/series/anilist:97940.json":
                 payload = #"{"meta":{"id":"tt7441658","_anilistId":21,"imdbRating":"9.9"}}"#
             case "/configured/meta/anime/anilist:97940.json":
-                payload = #"{"meta":{"id":"anilist:97940","_anilistId":"97940","poster":"https://images.example/black-clover.jpg","imdbRating":"8.3"}}"#
+                payload = #"{"meta":{"id":"anilist:97940","_anilistId":"97940","imdb_id":"tt7441658","poster":"https://images.example/black-clover.jpg","imdbRating":"8.3"}}"#
             case "/configured/meta/movie/anilist:199.json":
                 payload = #"{"meta":{"id":"tt0245429","_anilistId":199,"background":"https://images.example/spirited-away.jpg","imdbRating":8.6}}"#
             default:

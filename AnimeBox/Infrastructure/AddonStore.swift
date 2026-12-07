@@ -93,8 +93,33 @@ enum AddonConfiguration {
     }
     func setEnabled(_ id: String, _ enabled: Bool) {
         guard let index = installed.firstIndex(where: { $0.id == id }) else { return }
-        installed[index].enabled = enabled; persist()
+        installed[index].enabled = enabled
+        if enabled, installed[index].kind == .metadata { selectMetadata(id) }
+        persist()
     }
+    func install(_ manifest: AddonManifest, at url: URL, draft: InstalledAddon) async throws {
+        let existing = installed.first { AddonConfiguration.manifest(for: $0) == url }
+        if existing?.kind == .playback {
+            throw APIError.message("Use the AIOStreams row to manage playback sources.")
+        }
+        var item = existing ?? draft
+        if manifest.supportsAnimeMetadata {
+            item.kind = .metadata
+            let name = manifest.name ?? "Metadata add-on"
+            if name.lowercased().filter(\.isLetter) == "aiometadata",
+               let setup = installed.first(where: { $0.id == AddonConfiguration.metadataID && !$0.customManifest }) {
+                item = setup
+            } else {
+                item.name = name
+            }
+        } else {
+            try await SubtitleAddons(session: URLSession(configuration: .ephemeral)).validate(url)
+            item.name = manifest.name ?? "Subtitle add-on"
+        }
+        item.enabled = true
+        try save(item, manifest: url.absoluteString)
+    }
+
     func save(_ addon: InstalledAddon, manifest: String) throws {
         _ = try SubtitleAddons.manifestURL(manifest)
         try saveSecret(manifest, addon.id)
@@ -106,6 +131,7 @@ enum AddonConfiguration {
         }
         if let index = installed.firstIndex(where: { $0.id == value.id }) { installed[index] = value }
         else { installed.append(value) }
+        if value.kind == .metadata, value.enabled { selectMetadata(value.id) }
         persist()
     }
     func restoreDefault(_ id: String) {
@@ -116,6 +142,11 @@ enum AddonConfiguration {
         guard !installed.contains(where: { $0.id == id && $0.isBuiltIn }) else { return }
         if id == AddonConfiguration.importedID { SubtitleAddonCredentials.reset() }
         deleteSecret(id); installed.removeAll { $0.id == id }; persist()
+    }
+    private func selectMetadata(_ id: String) {
+        for index in installed.indices where installed[index].kind == .metadata && installed[index].id != id {
+            installed[index].enabled = false
+        }
     }
     private func persist() {
         metadataManifest = installed.first { $0.kind == .metadata && $0.enabled }

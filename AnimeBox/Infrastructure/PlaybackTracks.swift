@@ -346,6 +346,8 @@ struct SubtitleOverlay: View {
     @ObservedObject var tracks: PlaybackTracks
     var controlsVisible = true
     var extraControlsClearance: CGFloat = 0
+    var coveredLeadingWidth: CGFloat = 0
+    @AppStorage("playback.subtitleBackgroundOpacity") private var backgroundOpacity = 0.0
     @AppStorage("playback.subtitleSize") private var subtitleSize = 20.0
     @AppStorage("playback.subtitlePosition") private var position = 0.9
     @AppStorage("playback.subtitleAlignment") private var alignment = "center"
@@ -354,18 +356,22 @@ struct SubtitleOverlay: View {
     @State private var textHeight: CGFloat = 30
     var body: some View {
         GeometryReader { geometry in
-            let rect = SubtitlePlacement.videoRect(container: geometry.size, video: tracks.presentationSize, fills: videoFit == "fill")
+            let picture = SubtitlePlacement.videoRect(container: geometry.size, video: tracks.presentationSize, fills: videoFit == "fill")
+            let rect = SubtitlePlacement.visibleRect(picture, coveredLeadingWidth: coveredLeadingWidth)
             if !tracks.text.isEmpty, rect.width > 24, rect.height > 16 {
                 Text(tracks.text)
                     .font(.system(size: scaledSize * min(44, max(12, subtitleSize)) / 20, weight: .semibold))
                     .multilineTextAlignment(alignment == "left" ? .leading : alignment == "right" ? .trailing : .center)
-                    .foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 4)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 1, x: -1, y: -1)
+                    .shadow(color: .black, radius: 1, x: 1, y: 1)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
                     .background {
                         GeometryReader { text in
                             Color.clear.preference(key: SubtitleHeightKey.self, value: text.size.height)
                         }
                     }
-                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5))
+                    .background(.black.opacity(min(1, max(0, backgroundOpacity))), in: RoundedRectangle(cornerRadius: 5))
                     .onPreferenceChange(SubtitleHeightKey.self) { textHeight = $0 }
                     .frame(width: rect.width - 24, alignment: alignment == "left" ? .leading : alignment == "right" ? .trailing : .center)
                     .position(x: rect.midX, y: SubtitlePlacement.centerY(fraction: position, rect: rect, textHeight: textHeight,

@@ -11,7 +11,7 @@ struct AnimeDetailView: View {
     let library: LibraryStore
     @State private var detail: AnimeDetail?
     @ObservedObject private var addons = AddonStore.shared
-    @State private var addonRating: Double?
+    @State private var addonMetadata: AddonSeriesMetadata?
     @State private var isLoading = true
     @State private var selectedEpisode: Episode?
     @State private var showingDownloadSelection = false
@@ -69,11 +69,11 @@ struct AnimeDetailView: View {
         .confirmAnimeDownloadRemoval($deletingDownloads, downloads: model.downloads)
         .task { await load() }
         .task(id: addons.metadataManifest) {
-            addonRating = nil
+            addonMetadata = nil
             guard let manifest = addons.metadataManifest else { return }
             let result = await AddonMetadataClient.shared.series(anime, manifest: manifest)
             guard !Task.isCancelled else { return }
-            addonRating = result?.rating
+            addonMetadata = result
         }
         .sheet(isPresented: $showingDownloadSelection) {
             DownloadSelectionView(downloads: model.downloads, library: library, anime: anime, catalog: detail?.episodes ?? [])
@@ -95,10 +95,23 @@ struct AnimeDetailView: View {
             artworkHeight: verticalSizeClass == .compact ? 430 : 520,
             topInset: topInset
         ) {
-            if let addonRating {
-                Label("\(addonRating.formatted(.number.precision(.fractionLength(0...1))))/10 · AIO Metadata", systemImage: "star.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(CloudTheme.muted)
+            if let rating = addonMetadata?.rating {
+                let score = rating.formatted(.number.precision(.fractionLength(1)))
+                if let imdbURL = addonMetadata?.imdbURL {
+                    Link(destination: imdbURL) {
+                        Label("IMDb \(score)", systemImage: "star.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.yellow)
+                    .accessibilityLabel("IMDb \(score) out of 10, via your metadata add-on")
+                } else {
+                    Label("\(score)/10 · Metadata add-on", systemImage: "star.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CloudTheme.muted)
+                }
             }
             HStack(spacing: 12) {
                 if let episodes = detail?.episodes, let next = model.playbackProgress.episodeToContinue(in: episodes, library: library) ?? episodes.last {
@@ -128,7 +141,7 @@ struct AnimeDetailView: View {
 
     private func metadata(_ detail: AnimeDetail) -> some View {
         HStack(spacing: 10) {
-            if let rank = detail.summary?.rank, !rank.isEmpty { tag("★ \(rank)") }
+            if let rank = detail.summary?.rank, !rank.isEmpty { tag("AniList \(rank)") }
             if let age = detail.summary?.age, !age.isEmpty { tag(age) }
             tag("\(detail.episodes.count) episodes")
         }
@@ -430,7 +443,7 @@ struct AnimeDetailHero<Actions: View>: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            AnimeArtwork(anime: anime, cachedArtworkURL: cachedArtworkURL)
+            AnimeArtwork(anime: anime, cachedArtworkURL: cachedArtworkURL, usesBackground: true)
                 .frame(height: artworkHeight)
                 .overlay(alignment: .top) {
                     if topInset > 0 {
@@ -814,7 +827,8 @@ struct PlayerSheet: View {
                 outroSkip: $outroSkip,
                 showingPCSetup: $showingPCSetup,
                 isPresented: $isFullscreen,
-                animeName: anime.name,
+                anime: anime,
+                preparationMessage: preparationMessage,
                 episodes: episodes,
                 isGuidedPlan: watchPlanBoundary != nil,
                 episode: $episode,
@@ -833,8 +847,7 @@ struct PlayerSheet: View {
             let width = min(geometry.size.width, 760)
             let aspectHeight = floor(width * 9 / 16 * displayScale) / displayScale
             let videoHeight = verticalSizeClass == .compact ? min(aspectHeight, 135) : aspectHeight
-            VStack(spacing: 12) {
-                playerHeader
+            VStack(spacing: 0) {
                 PlaybackSurface(player: player)
                     .overlay {
                         if playbackReady {
@@ -849,11 +862,13 @@ struct PlayerSheet: View {
                     .accessibilityIdentifier("episode-video")
                     .frame(width: width, height: videoHeight)
 
+                playerHeader
                 PlaybackControls(
                     player: player, hasSources: !sources.isEmpty, areVisible: true, onInteraction: { _ in updateDisplaySleep() },
                     toggleFullscreen: enterFullscreen, selectedPanel: inspectorTab,
                     onOpenPanel: { inspectorTab = inspectorTab == $0 ? nil : $0 }, inline: true
                 ) { EmptyView() }
+                .padding(.bottom, 10)
 
                 if let inspectorTab {
                     playbackPanel(inspectorTab)
@@ -889,43 +904,16 @@ struct PlayerSheet: View {
     }
 
     private var playerPlaceholder: some View {
-        CloudTheme.panel.opacity(0.97).overlay {
-            if let error {
-                VStack(spacing: 8) {
-                    Label("Playback unavailable", systemImage: "exclamationmark.triangle")
-                        .font(.subheadline.weight(.semibold))
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(CloudTheme.muted)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(4)
-                    HStack {
-                        Button("Try Again", action: retryPlayback)
-                        if usesHomePC { Button("Continue original video", action: continueOriginalPlayback) }
-                    }.frame(minHeight: 44)
-                }
-                .padding(12)
-                .accessibilityIdentifier("episode-player-error")
-            } else {
-                VStack(spacing: 12) {
-                    ProgressView().tint(CloudTheme.cyan)
-                    Text(preparationMessage)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(CloudTheme.muted)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(12)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("episode-player-loading")
-            }
-        }
+        EpisodePlaybackLoadingView(anime: anime, episode: episode, message: preparationMessage,
+                                   error: error, retry: retryPlayback,
+                                   continueOriginal: usesHomePC ? continueOriginalPlayback : nil)
     }
 
     private var playerHeader: some View {
         HStack(spacing: 6) {
             Button(action: closePlayer) { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close player")
             VStack(alignment: .leading, spacing: 4) {
-                Text(anime.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(anime.name).font(.headline).lineLimit(1)
                 Text(episode.displayTitle + (player != nil && usesHomePC ? " · Home PC" : player != nil && downloadedPlayback ? " · Offline" : ""))
                     .font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -937,8 +925,7 @@ struct PlayerSheet: View {
             .disabled(!playbackReady)
         }
         .buttonStyle(.plain).foregroundStyle(.white)
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(LinearGradient(colors: [.black.opacity(0.9), .black.opacity(0)], startPoint: .top, endPoint: .bottom))
+        .padding(.horizontal, 12).padding(.vertical, 4)
     }
 
     private var isPlayingEnhancedCopy: Bool {
@@ -1516,7 +1503,8 @@ private struct FullscreenPlaybackView: View {
     @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
     @Binding var showingPCSetup: Bool
     @Binding var isPresented: Bool
-    let animeName: String
+    let anime: Anime
+    let preparationMessage: String
     let episodes: [Episode]
     let isGuidedPlan: Bool
     @Binding var episode: Episode
@@ -1553,7 +1541,9 @@ private struct FullscreenPlaybackView: View {
                     .accessibilityIdentifier("fullscreen-video")
                     .overlay {
                         SubtitleOverlay(tracks: tracks, controlsVisible: controlsAreVisible,
-                                        extraControlsClearance: showSubtitleQuickControls ? 54 : 0)
+                                        extraControlsClearance: showSubtitleQuickControls ? 54 : 0,
+                                        coveredLeadingWidth: inspectorTab != nil && showExtraControls && geometry.size.width > geometry.size.height
+                                            ? geometry.safeAreaInsets.leading + sidebarWidth(in: geometry.size) : 0)
                     }
 
                 Color.clear
@@ -1569,18 +1559,10 @@ private struct FullscreenPlaybackView: View {
                     }
 
                 if !playbackReady {
-                    VStack(spacing: 12) {
-                        if let error {
-                            Text(error).multilineTextAlignment(.center)
-                            Button("Try Again", action: retry).frame(minHeight: 44)
-                            if isHomePC { Button("Continue original video", action: continueOriginal).frame(minHeight: 44) }
-                        } else {
-                            ProgressView("Opening selected source…")
-                        }
-                    }
-                    .padding(12)
-                    .offset(y: -70)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    EpisodePlaybackLoadingView(anime: anime, episode: episode, message: preparationMessage,
+                                               error: error, retry: retry,
+                                               continueOriginal: isHomePC ? continueOriginal : nil)
+                        .padding(.bottom, 58)
                 } else if buffering {
                     ProgressView().tint(.white).accessibilityLabel("Buffering video")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1616,7 +1598,7 @@ private struct FullscreenPlaybackView: View {
             if controlsAreVisible {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(animeName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(anime.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                         Text(episode.displayTitle).font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1650,9 +1632,8 @@ private struct FullscreenPlaybackView: View {
         .overlay {
             if controlsAreVisible, showExtraControls, let inspectorTab {
                 GeometryReader { geometry in
-                    let landscape = geometry.size.width > geometry.size.height
                     panel(inspectorTab)
-                        .frame(width: min(480, geometry.size.width * (landscape ? 0.49 : 0.86)))
+                        .frame(width: sidebarWidth(in: geometry.size))
                         .frame(height: max(0, geometry.size.height - 58))
                         .background(alignment: .leading) {
                             CloudTheme.ink
@@ -1711,36 +1692,37 @@ private struct FullscreenPlaybackView: View {
         }
     }
 
+    private func sidebarWidth(in size: CGSize) -> CGFloat {
+        min(480, size.width * (size.width > size.height ? 0.49 : 0.86))
+    }
+
     private func extraControls(in size: CGSize) -> some View {
-        let isLandscape = size.width > size.height
-        let width = min(360, isLandscape ? size.width * 0.49 : size.width - 24)
+        let landscape = size.width > size.height
+        let width = min(420, landscape ? size.width * 0.49 : size.width - 24)
         return VStack(alignment: .trailing, spacing: 4) {
             if showSubtitleQuickControls {
                 FullscreenSubtitleAdjustments(tracks: tracks) { showSubtitleQuickControls = false }
-            } else {
-                HStack {
-                    if playbackReady, tracks.selectedSubtitle != "off" {
-                        Button { showSubtitleQuickControls = true } label: {
-                            Label("Subtitle adjustments", systemImage: "captions.bubble")
-                                .font(.caption.weight(.semibold))
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                    Spacer(minLength: 6)
-                    Button { selectPanel(.playback) } label: {
-                        Image(systemName: "ellipsis.circle")
+            }
+            HStack(spacing: 0) {
+                PlaybackPanelLauncher(onSelect: selectPanel, selection: inspectorTab,
+                                      playbackReady: playbackReady, sourcesReady: hasSources, compact: true)
+                if playbackReady, tracks.selectedSubtitle != "off", !showSubtitleQuickControls {
+                    Button { showSubtitleQuickControls = true } label: {
+                        Image(systemName: "textformat.size")
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Playback settings")
-                    .disabled(!playbackReady)
+                    .accessibilityLabel("Subtitle adjustments")
                 }
-                .padding(.leading, 10)
+                Button { selectPanel(.playback) } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Playback settings")
+                .disabled(!playbackReady)
             }
-            PlaybackPanelLauncher(onSelect: selectPanel, selection: inspectorTab,
-                                  playbackReady: playbackReady, sourcesReady: hasSources, compact: true)
+            .buttonStyle(.plain)
         }
         .frame(width: width)
         .background(CloudTheme.ink.opacity(0.96), in: RoundedRectangle(cornerRadius: 16))

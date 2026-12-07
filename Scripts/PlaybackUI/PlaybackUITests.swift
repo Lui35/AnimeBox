@@ -15,6 +15,8 @@ final class PlaybackUITests: XCTestCase {
 
         let loading = app.descendants(matching: .any)["episode-player-loading"].firstMatch
         XCTAssertTrue(loading.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertTrue(loading.label.contains("Playback prototype"))
+        XCTAssertTrue(loading.label.contains("Episode 1"))
         let subtitles = app.buttons["Open subtitles panel"]
         let audio = app.buttons["Open audio panel"]
         XCTAssertTrue(subtitles.exists)

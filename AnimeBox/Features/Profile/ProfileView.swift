@@ -96,6 +96,7 @@ private struct SettingsDestination: View {
 private struct PlaybackSettingsView: View {
     @AppStorage("playback.audioLanguage") private var audioLanguage = "ja"
     @AppStorage("playback.subtitleLanguage") private var subtitleLanguage = "ar"
+    @AppStorage("playback.subtitleBackgroundOpacity") private var subtitleBackgroundOpacity = 0.0
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
     @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
     @AppStorage("playback.fullscreen.showToolsOnTap") private var showToolsOnTap = false
@@ -129,6 +130,9 @@ private struct PlaybackSettingsView: View {
                     Text("15 seconds").tag(15)
                     Text("30 seconds").tag(30)
                 }
+            }
+            Section("Subtitle appearance") {
+                SubtitleBackgroundSlider(opacity: $subtitleBackgroundOpacity)
             }
             Section("Episodes") {
                 Toggle("Show Skip intro", isOn: $introSkipEnabled)

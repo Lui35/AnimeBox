@@ -46,8 +46,8 @@ struct AddonManagerView: View {
                     .padding(12)
                     .cloudPanel()
                 }
-                Button("Add subtitle add-on", systemImage: "plus.circle") {
-                    editing = .init(id: UUID().uuidString, name: "Custom subtitles", kind: .subtitles, enabled: true, customManifest: true)
+                Button("Add add-on", systemImage: "plus.circle") {
+                    editing = .init(id: UUID().uuidString, name: "Add add-on", kind: .subtitles, enabled: true)
                 }
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44)
@@ -166,39 +166,51 @@ private struct ManifestAddonEditor: View {
     @State private var link = ""
     @State private var checking = false
     @State private var message: String?
+    private var installing: Bool { !addon.isBuiltIn && !store.installed.contains { $0.id == addon.id } }
     var body: some View {
         NavigationStack {
             Form {
                 Section("Configuration") {
-                    if !addon.isBuiltIn { TextField("Name", text: $addon.name) }
+                    if !addon.isBuiltIn, !installing { TextField("Name", text: $addon.name) }
                     SecureField("Manifest URL", text: $link).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        .accessibilityLabel(addon.kind == .metadata ? "AIO Metadata manifest URL" : "Subtitle add-on manifest URL")
+                        .accessibilityLabel(installing ? "Add-on manifest URL" : (addon.kind == .metadata ? "AIO Metadata manifest URL" : "Subtitle add-on manifest URL"))
                     Button {
                         checking = true; message = nil
                         Task {
                             defer { checking = false }
                             do {
                                 let url = try SubtitleAddons.manifestURL(link)
-                                if addon.kind == .metadata {
+                                if installing {
                                     let manifest = try await AddonMetadataClient.shared.manifest(url, refresh: true)
-                                    guard manifest.behaviorHints?.configurationRequired != true,
-                                          !manifest.metadataTypes(movie: false, identifier: "anilist:1").isEmpty ||
-                                            !manifest.metadataTypes(movie: true, identifier: "anilist:1").isEmpty
-                                    else { throw APIError.badResponse }
+                                    try await store.install(manifest, at: url, draft: addon)
+                                } else if addon.kind == .metadata {
+                                    let manifest = try await AddonMetadataClient.shared.manifest(url, refresh: true)
+                                    guard manifest.supportsAnimeMetadata else {
+                                        throw APIError.message("This manifest does not provide compatible AniList metadata.")
+                                    }
+                                    try store.save(addon, manifest: link)
                                 } else {
                                     try await SubtitleAddons(session: URLSession(configuration: .ephemeral)).validate(url)
+                                    try store.save(addon, manifest: link)
                                 }
-                                try store.save(addon, manifest: link); dismiss()
+                                dismiss()
                             } catch {
-                                message = addon.kind == .metadata
-                                    ? "Could not verify this metadata add-on. Paste the configured install link that supports AniList IDs."
-                                    : "Could not verify this series subtitle add-on. Check its manifest link and connection."
+                                if let error = error as? APIError {
+                                    message = error.localizedDescription
+                                } else {
+                                    message = "Could not verify this add-on. Check the configured manifest link and its connection."
+                                }
                             }
                         }
                     } label: { if checking { ProgressView() } else { Text("Verify and save") } }.disabled(checking || link.isEmpty)
                     if let message { Text(message).font(.footnote).foregroundStyle(CloudTheme.cyan) }
                 }
-                if addon.kind == .metadata {
+                if installing {
+                    Section {
+                        Text("Paste an install link for a metadata or subtitle add-on. Only one metadata add-on is active at a time.")
+                            .font(.footnote).foregroundStyle(CloudTheme.muted)
+                    }
+                } else if addon.kind == .metadata {
                     Section {
                         Text("Paste your configured AIO Metadata manifest to use its posters, backgrounds and ratings with AnimeBox’s AniList catalog.")
                             .font(.footnote).foregroundStyle(CloudTheme.muted)

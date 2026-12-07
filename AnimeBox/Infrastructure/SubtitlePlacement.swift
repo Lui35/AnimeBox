@@ -9,6 +9,13 @@ enum SubtitlePlacement {
         let size = CGSize(width: video.width * scale, height: video.height * scale)
         return CGRect(x: (container.width - size.width) / 2, y: (container.height - size.height) / 2, width: size.width, height: size.height)
     }
+    static func visibleRect(_ picture: CGRect, coveredLeadingWidth: CGFloat) -> CGRect {
+        let leading = max(picture.minX, coveredLeadingWidth)
+        let available = picture.maxX - leading
+        guard available >= 144 else { return picture }
+        return CGRect(x: leading, y: picture.minY, width: available, height: picture.height)
+    }
+
     static func centerY(fraction: Double, rect: CGRect, textHeight: CGFloat, controlsBottom: CGFloat? = nil) -> CGFloat {
         let half = min(max(0, textHeight), max(0, rect.height - 16)) / 2
         let lower = rect.minY + half + 8

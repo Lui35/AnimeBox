@@ -55,6 +55,12 @@ final class InterfaceUITests: XCTestCase {
         metadata.tap()
         XCTAssertTrue(app.secureTextFields["AIO Metadata manifest URL"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Verify and save"].isEnabled)
+        app.buttons["Cancel"].tap()
+        let add = app.buttons["Add add-on"]
+        for _ in 0..<4 { if add.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(add.isHittable)
+        add.tap()
+        XCTAssertTrue(app.secureTextFields["Add-on manifest URL"].waitForExistence(timeout: 5))
     }
     @MainActor func testCompactCatchUpEpisodeRowsAndSearch() {
         continueAfterFailure = false

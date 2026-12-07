@@ -74,6 +74,7 @@ struct PlaybackPanel: View {
     @AppStorage("playback.subtitleSize") private var subtitleSize = 20.0
     @AppStorage("playback.subtitlePosition") private var subtitlePosition = 0.9
     @AppStorage("playback.subtitleAlignment") private var subtitleAlignment = "center"
+    @AppStorage("playback.subtitleBackgroundOpacity") private var backgroundOpacity = 0.0
     @AppStorage("playback.subtitleReplayOnChange") private var replayOnChange = false
     @ObservedObject private var addons = AddonStore.shared
     private var addonEnabled: Bool { addons.installed.contains { $0.kind == .subtitles && $0.enabled } }
@@ -248,7 +249,13 @@ struct PlaybackPanel: View {
             Picker("Text alignment", selection: $subtitleAlignment) {
                 Text("Left").tag("left"); Text("Center").tag("center"); Text("Right").tag("right")
             }.pickerStyle(.segmented)
-            Button("Reset appearance") { subtitleSize = 20; subtitlePosition = 0.9; subtitleAlignment = "center" }.frame(minHeight: 44)
+            SubtitleBackgroundSlider(opacity: $backgroundOpacity)
+            Button("Reset appearance") {
+                subtitleSize = 20
+                subtitlePosition = 0.9
+                subtitleAlignment = "center"
+                backgroundOpacity = 0
+            }.frame(minHeight: 44)
             Text("Placement follows the video picture, including letterboxing. Watch the video above while you adjust.").font(.caption).foregroundStyle(CloudTheme.muted)
         }.padding(16).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
     }
@@ -440,5 +447,18 @@ struct FullscreenSubtitleAdjustments: View {
                 .accessibilityLabel("Subtitle vertical position")
         }
         .frame(minHeight: 44)
+    }
+}
+
+struct SubtitleBackgroundSlider: View {
+    @Binding var opacity: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("Subtitle background", value: opacity == 0 ? "Off" : opacity.formatted(.percent))
+                .font(.subheadline)
+            Slider(value: $opacity, in: 0...1, step: 0.05)
+                .accessibilityLabel("Subtitle background opacity")
+        }
     }
 }

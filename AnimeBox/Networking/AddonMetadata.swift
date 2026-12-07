@@ -22,6 +22,7 @@ struct AddonManifest: Decodable, Sendable {
     }
 
     struct Behavior: Decodable, Sendable { var configurationRequired: Bool? }
+    var name: String?
     var resources: [Resource]
     var types: [String]?
     var idPrefixes: [String]?
@@ -38,6 +39,12 @@ struct AddonManifest: Decodable, Sendable {
               let url = URL(string: value, relativeTo: base)?.absoluteURL,
               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { return nil }
         return url
+    }
+
+    var supportsAnimeMetadata: Bool {
+        behaviorHints?.configurationRequired != true &&
+            (!metadataTypes(movie: false, identifier: "anilist:1").isEmpty ||
+             !metadataTypes(movie: true, identifier: "anilist:1").isEmpty)
     }
 
     func metadataTypes(movie: Bool, identifier: String) -> [String] {
@@ -57,6 +64,7 @@ struct AddonSeriesMetadata: Sendable {
     var poster: URL?
     var background: URL?
     var rating: Double?
+    var imdbURL: URL?
 }
 
 enum AddonLogo {
@@ -73,12 +81,15 @@ actor AddonMetadataClient {
         var poster: String?
         var background: String?
         var imdbRating: Double?
+        var imdbID: String?
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             id = try fields.decode(String.self, forKey: .id)
             aniListID = (try? fields.decode(Int.self, forKey: .aniListID))
                 ?? (try? fields.decode(String.self, forKey: .aniListID)).flatMap(Int.init)
+            imdbID = (try? fields.decode(String.self, forKey: .imdbID))
+                ?? (try? fields.decode(String.self, forKey: .externalIMDbID))
             poster = try? fields.decode(String.self, forKey: .poster)
             background = try? fields.decode(String.self, forKey: .background)
             imdbRating = (try? fields.decode(Double.self, forKey: .imdbRating))
@@ -88,6 +99,8 @@ actor AddonMetadataClient {
         enum CodingKeys: String, CodingKey {
             case id, poster, background, imdbRating
             case aniListID = "_anilistId"
+            case imdbID = "imdb_id"
+            case externalIMDbID = "_imdbId"
         }
     }
 
@@ -166,7 +179,10 @@ actor AddonMetadataClient {
             let background = AddonManifest.artworkURL(row.background, relativeTo: endpoint)
             let rating = row.imdbRating.flatMap { (0...10).contains($0) && $0 > 0 ? $0 : nil }
             if poster != nil || background != nil || rating != nil {
-                return AddonSeriesMetadata(poster: poster, background: background, rating: rating)
+                let imdbID = row.imdbID ?? row.id
+                let imdbURL = imdbID.range(of: #"^tt[0-9]+$"#, options: .regularExpression) == nil
+                    ? nil : URL(string: "https://www.imdb.com/title/" + imdbID + "/")
+                return AddonSeriesMetadata(poster: poster, background: background, rating: rating, imdbURL: imdbURL)
             }
         }
         return nil
