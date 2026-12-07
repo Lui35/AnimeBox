@@ -11,7 +11,10 @@ fixture_python=${PLAYBACK_FIXTURE_PYTHON:-python3}
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/animebox-playback-ui.XXXXXX")
 fixture_pid=''
 cleanup() {
-    if [[ -n "$fixture_pid" ]]; then kill -INT "$fixture_pid" 2>/dev/null || true; fi
+    if [[ -n "$fixture_pid" ]]; then
+        kill -INT "$fixture_pid" 2>/dev/null || true
+        wait "$fixture_pid" 2>/dev/null || true
+    fi
     if [[ -n "${PLAYBACK_UI_ARTIFACTS_DIR:-}" && -d "$test_root/Playback.xcresult" ]]; then
         mkdir -p "$PLAYBACK_UI_ARTIFACTS_DIR"
         xcrun xcresulttool export attachments --path "$test_root/Playback.xcresult" --output-path "$PLAYBACK_UI_ARTIFACTS_DIR" || true
@@ -47,6 +50,11 @@ s+='''
 p=root/'AnimeBox/AnimeBoxApp.swift';s=p.read_text();a=s.index('        WindowGroup {');b=s.index('\n    }\n}',a)
 s=s[:a]+'        WindowGroup { PlaybackFixture() }'+s[b:];p.write_text(s)
 PY
+# A preceding XCTest run can print its result before its fixture releases the ports.
+for ((attempt=0; attempt<15; attempt++)); do
+    if ! lsof -nP -iTCP:47990 -iTCP:47993 -sTCP:LISTEN >/dev/null 2>&1; then break; fi
+    sleep 1
+done
 "$fixture_python" -c 'import runpy,signal,sys;sys.path.insert(0,"Companion");signal.signal(signal.SIGINT,signal.default_int_handler);runpy.run_path("Companion/integration_fixture.py",run_name="__main__")' --tracks-ui > "$test_root/fixture.log" 2>&1 &
 fixture_pid=$!
 for ((attempt=0; attempt<30; attempt++)); do

@@ -81,13 +81,16 @@ final class PlaybackUITests: XCTestCase {
         let initialVideoFrame = episodeVideo.frame
         let initialTimelineFrame = app.sliders["Playback position"].frame
         let initialCaptionsFrame = captions.frame
-        captions.tap()
+        let panel = app.scrollViews["playback-inspector-results"]
+        captions.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !panel.waitForExistence(timeout: 2) {
+            captions.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+        }
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), app.debugDescription)
         let videoFrame = initialVideoFrame
         let timeline = app.sliders["Playback position"]
         let timelineFrame = initialTimelineFrame
         let captionsFrame = initialCaptionsFrame
-        let panel = app.scrollViews["playback-inspector-results"]
-        XCTAssertTrue(panel.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(episodeVideo.frame, videoFrame)
         XCTAssertEqual(timeline.frame, timelineFrame)
         XCTAssertEqual(captions.frame, captionsFrame)
@@ -261,15 +264,21 @@ final class PlaybackUITests: XCTestCase {
         enhance.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "· Home PC")).firstMatch.waitForExistence(timeout: 40))
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 40)
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let audio = app.buttons["PC audio"]
-        XCTAssertTrue(audio.waitForExistence(timeout: 20), app.debugDescription); audio.tap()
-        let english = app.buttons["eng"]
-        XCTAssertTrue(english.waitForExistence(timeout: 5), app.debugDescription); english.tap()
+        let results = app.scrollViews["playback-inspector-results"]
+        app.buttons["Open audio panel"].tap()
+        let english = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "eng")).firstMatch
+        scrollTo(english, in: results)
+        XCTAssertTrue(english.isHittable, app.debugDescription)
+        english.tap()
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: settings); waitForExpectations(timeout: 40)
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); app.buttons["PC subtitles"].tap()
-        let subtitle = app.buttons["eng"].firstMatch
-        XCTAssertTrue(subtitle.waitForExistence(timeout: 5), app.debugDescription); subtitle.tap()
+        app.buttons["Open subtitles panel"].tap()
+        let embedded = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "In this video")).firstMatch
+        scrollTo(embedded, in: results)
+        XCTAssertTrue(embedded.isHittable, app.debugDescription)
+        embedded.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.5)).tap()
+        scrollTo(english, in: results)
+        XCTAssertTrue(english.isHittable, app.debugDescription)
+        english.tap()
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "PC enhanced prototype"; shot.lifetime = .keepAlways; add(shot)
         app.buttons["Close player"].tap()
     }
