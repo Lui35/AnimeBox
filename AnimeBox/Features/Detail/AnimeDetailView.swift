@@ -838,7 +838,7 @@ struct PlayerSheet: View {
 
                 PlaybackControls(
                     player: player, hasSources: !sources.isEmpty, areVisible: true, onInteraction: { _ in updateDisplaySleep() },
-                    isFullscreen: false, toggleFullscreen: enterFullscreen, selectedPanel: inspectorTab,
+                    toggleFullscreen: enterFullscreen, selectedPanel: inspectorTab,
                     onOpenPanel: { inspectorTab = inspectorTab == $0 ? nil : $0 }, inline: true
                 ) { EmptyView() }
 
@@ -1510,6 +1510,8 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
     @Binding var error: String?
     let retry: () -> Void
+    @AppStorage("playback.fullscreen.showToolsOnTap") private var showToolsOnTap = false
+    @AppStorage("playback.fullscreen.controlsTimeout") private var controlsTimeout = 3
     @State private var controlsAreVisible = true
     @State private var showExtraControls = false
     @State private var showSubtitleQuickControls = false
@@ -1570,9 +1572,7 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
 
                 PlaybackControls(
                     player: player, hasSources: hasSources, areVisible: controlsAreVisible,
-                    onInteraction: scheduleControlFade, isFullscreen: true, toggleFullscreen: { isPresented = false },
-                    onSwipeDown: handleSwipeDown, onSwipeUp: revealExtraControls,
-                    showsTransport: !showSubtitleQuickControls
+                    onInteraction: scheduleControlFade, toggleFullscreen: { isPresented = false }
                 ) {
                     if controlsAreVisible {
                         if showExtraControls { extraControls(in: geometry.size) }
@@ -1598,12 +1598,12 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
         .overlay(alignment: .top) {
             if controlsAreVisible {
                 HStack {
-                    VStack(spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(animeName).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(episode.displayTitle).font(.caption).lineLimit(1)
+                        Text(episode.displayTitle).font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 6)
                     .shadow(color: .black, radius: 4)
 
                     HStack(spacing: 6) {
@@ -1615,9 +1615,6 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel(showExtraControls ? "Hide extra playback controls" : "More playback controls")
-                        settingsMenu
-                            .disabled(!playbackReady)
-                            .simultaneousGesture(TapGesture().onEnded { controlHideTask?.cancel() })
                         Button { isPresented = false } label: {
                             Image(systemName: "arrow.down.right.and.arrow.up.left")
                                 .frame(width: 44, height: 44)
@@ -1681,28 +1678,35 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
     }
 
     private func extraControls(in size: CGSize) -> some View {
-        VStack(alignment: .trailing, spacing: 6) {
+        let isLandscape = size.width > size.height
+        let width = min(360, isLandscape ? size.width * 0.49 : size.width - 24)
+        return VStack(alignment: .trailing, spacing: 4) {
             if let inspectorTab {
                 panel(inspectorTab)
-                    .frame(width: min(360, size.width * (size.width > size.height ? 0.48 : 1)),
-                           height: min(275, size.height * 0.52))
+                    .frame(height: min(250, max(100, size.height - 186)))
             } else if showSubtitleQuickControls {
                 FullscreenSubtitleAdjustments(tracks: tracks) { showSubtitleQuickControls = false }
-            } else if playbackReady, tracks.selectedSubtitle != "off" {
-                Button {
-                    showSubtitleQuickControls = true
-                } label: {
-                    Label("Subtitle adjustments", systemImage: "captions.bubble")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(CloudTheme.ink.opacity(0.9), in: Capsule())
-                        .contentShape(Capsule())
-                }.buttonStyle(.plain)
+            } else {
+                HStack {
+                    if playbackReady, tracks.selectedSubtitle != "off" {
+                        Button { showSubtitleQuickControls = true } label: {
+                            Label("Subtitle adjustments", systemImage: "captions.bubble")
+                                .font(.caption.weight(.semibold))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 6)
+                    settingsMenu.disabled(!playbackReady)
+                }
+                .padding(.leading, 10)
             }
             PlaybackPanelLauncher(onSelect: selectPanel, selection: inspectorTab,
-                                  playbackReady: playbackReady, sourcesReady: hasSources)
+                                  playbackReady: playbackReady, sourcesReady: hasSources, compact: true)
         }
+        .frame(width: width)
+        .background(CloudTheme.ink.opacity(0.96), in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.12)).allowsHitTesting(false) }
         .transition(.opacity)
     }
 
@@ -1736,6 +1740,8 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
         else if controlsAreVisible {
             controlHideTask?.cancel()
             controlsAreVisible = false
+        } else if showToolsOnTap {
+            revealExtraControls()
         } else {
             controlsAreVisible = true
             scheduleControlFade()
@@ -1766,9 +1772,9 @@ private struct FullscreenPlaybackView<SettingsMenu: View>: View {
 
     private func scheduleControlFade(whileScrubbing: Bool = false) {
         controlHideTask?.cancel()
-        guard controlsAreVisible, !whileScrubbing, !showExtraControls, player?.isPlaying == true else { return }
+        guard controlsTimeout > 0, controlsAreVisible, !whileScrubbing, !showExtraControls, player?.isPlaying == true else { return }
         controlHideTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(controlsTimeout))
             guard !Task.isCancelled, !showExtraControls, player?.isPlaying == true else { return }
             controlsAreVisible = false
         }
@@ -2140,10 +2146,7 @@ enum PlayerFullscreenGesture {
 }
 
 struct PlaybackFullscreenSwipe: UIViewRepresentable {
-    var isFullscreen = false
     var onTap: (() -> Void)?
-    var onSwipeDown: (() -> Void)?
-    var onSwipeUp: (() -> Void)?
     let toggleFullscreen: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -2176,20 +2179,15 @@ struct PlaybackFullscreenSwipe: UIViewRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let swipe = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = swipe.velocity(in: swipe.view)
-            let supportsDirection = velocity.y > 0 ? parent.isFullscreen || parent.onSwipeDown != nil : !parent.isFullscreen || parent.onSwipeUp != nil
-            return supportsDirection && PlayerFullscreenGesture.isVertical(CGSize(width: velocity.x, height: velocity.y))
+            return velocity.y < 0 && PlayerFullscreenGesture.isVertical(CGSize(width: velocity.x, height: velocity.y))
         }
 
         @objc func swiped(_ swipe: UIPanGestureRecognizer) {
             guard swipe.state == .ended else { return }
             let distance = swipe.translation(in: swipe.view)
             let translation = CGSize(width: distance.x, height: distance.y)
-            switch PlayerFullscreenGesture.action(for: translation, isFullscreen: parent.isFullscreen) {
-            case .enter: parent.toggleFullscreen()
-            case .exit: (parent.onSwipeDown ?? parent.toggleFullscreen)()
-            case .showOptions: parent.onSwipeUp?()
-            case nil:
-                if PlayerFullscreenGesture.action(for: translation, isFullscreen: true) == .exit { parent.onSwipeDown?() }
+            if PlayerFullscreenGesture.action(for: translation, isFullscreen: false) == .enter {
+                parent.toggleFullscreen()
             }
         }
 

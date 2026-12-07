@@ -5,14 +5,11 @@ struct PlaybackControls<NextEpisode: View>: View {
     var hasSources: Bool
     let areVisible: Bool
     let onInteraction: (Bool) -> Void
-    let isFullscreen: Bool
     let toggleFullscreen: () -> Void
-    var onSwipeDown: (() -> Void)?
-    var onSwipeUp: (() -> Void)?
     var selectedPanel: PlaybackPanelTab?
     var onOpenPanel: ((PlaybackPanelTab) -> Void)? = nil
     var inline = false
-    var showsTransport = true
+    @AppStorage("playback.seekInterval") private var seekInterval = 15
     @ViewBuilder let nextEpisode: () -> NextEpisode
     @State private var scrubPosition: Double?
     @State private var currentTime = 0.0
@@ -34,19 +31,23 @@ struct PlaybackControls<NextEpisode: View>: View {
                     if areVisible {
                         LinearGradient(colors: [.black.opacity(0.25), .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
                             .allowsHitTesting(false)
-                        if showsTransport { transport }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottomTrailing) {
-                    VStack(alignment: .trailing, spacing: 8) {
-                        nextEpisode()
-                        if areVisible {
-                            timeline
+                    if areVisible {
+                        VStack(alignment: .trailing, spacing: 8) {
+                            nextEpisode()
+                            HStack(spacing: 6) {
+                                transport
+                                timeline
+                            }
+                            .padding(.horizontal, 6)
+                            .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 16))
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
                 }
             }
         }
@@ -67,19 +68,25 @@ struct PlaybackControls<NextEpisode: View>: View {
     }
 
     private var transport: some View {
-        HStack(spacing: 24) {
-            transportButton("Go back 15 seconds", icon: "gobackward.15", size: 56) { skip(by: -15) }
-            transportButton(isPlaying ? "Pause" : "Play", icon: isPlaying ? "pause.fill" : "play.fill", size: 76) {
+        HStack(spacing: inline ? 24 : 0) {
+            transportButton("Go back \(skipSeconds) seconds", icon: "gobackward.\(skipSeconds)", size: inline ? 56 : 44) {
+                skip(by: -Double(skipSeconds))
+            }
+            transportButton(isPlaying ? "Pause" : "Play", icon: isPlaying ? "pause.fill" : "play.fill", size: inline ? 76 : 44) {
                 togglePlayback()
             }
             .overlay {
-                PlaybackFullscreenSwipe(isFullscreen: isFullscreen, onTap: {
-                    togglePlayback()
-                    onInteraction(false)
-            }, onSwipeDown: onSwipeDown, onSwipeUp: onSwipeUp, toggleFullscreen: toggleFullscreen)
-                .accessibilityHidden(true)
+                if inline {
+                    PlaybackFullscreenSwipe(onTap: {
+                        togglePlayback()
+                        onInteraction(false)
+                    }, toggleFullscreen: toggleFullscreen)
+                    .accessibilityHidden(true)
+                }
             }
-            transportButton("Go forward 15 seconds", icon: "goforward.15", size: 56) { skip(by: 15) }
+            transportButton("Go forward \(skipSeconds) seconds", icon: "goforward.\(skipSeconds)", size: inline ? 56 : 44) {
+                skip(by: Double(skipSeconds))
+            }
         }
         .disabled(!isReady)
         .allowsHitTesting(isReady)
@@ -94,9 +101,9 @@ struct PlaybackControls<NextEpisode: View>: View {
             Image(systemName: icon)
                 .font(.system(size: size * 0.43, weight: .medium))
                 .frame(width: size, height: size)
-                .background(.black.opacity(0.45), in: Circle())
-                .overlay { Circle().stroke(.white.opacity(0.2), lineWidth: 1) }
-                .contentShape(Circle())
+                .background(inline ? .black.opacity(0.45) : .clear, in: Circle())
+                .overlay { if inline { Circle().stroke(.white.opacity(0.2), lineWidth: 1) } }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -123,9 +130,11 @@ struct PlaybackControls<NextEpisode: View>: View {
             .accessibilityHidden(true)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.vertical, inline ? 6 : 2)
+        .background(inline ? .black.opacity(0.55) : .clear, in: RoundedRectangle(cornerRadius: 18))
     }
+
+    private var skipSeconds: Int { [10, 15, 30].contains(seekInterval) ? seekInterval : 15 }
 
     private func togglePlayback() {
         guard let player, isReady else { return }

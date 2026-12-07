@@ -11,6 +11,7 @@ struct PlaybackPanelLauncher: View {
     var selection: PlaybackPanelTab?
     var playbackReady = true
     var sourcesReady = true
+    var compact = false
     var body: some View {
         HStack(spacing: 8) {
             ForEach(PlaybackPanelTab.allCases) { tab in
@@ -30,8 +31,9 @@ struct PlaybackPanelLauncher: View {
                 .opacity((tab == .sources ? sourcesReady : playbackReady) ? 1 : 0.55)
             }
         }.buttonStyle(.plain).foregroundStyle(.white)
-            .padding(6).background(CloudTheme.ink.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
-            .overlay { RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.12)) }
+            .padding(compact ? 4 : 6)
+            .background(compact ? .clear : CloudTheme.ink.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
+            .overlay { if !compact { RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.12)) } }
     }
 }
 
@@ -152,7 +154,7 @@ struct PlaybackPanel: View {
                 Button("Off") { tracks.off() }.frame(minWidth: 44, minHeight: 44).foregroundStyle(CloudTheme.cyan)
             }
             Button { showEmbedded.toggle() } label: {
-                HStack { Text("In this video · \(tracks.embedded.count + pcSubtitles.count) tracks"); Spacer(); Image(systemName: showEmbedded ? "chevron.up" : "chevron.down") }.font(.subheadline).frame(minHeight: 44)
+                HStack { Text("In this video · \(tracks.embedded.count + pcSubtitles.count) tracks"); Spacer(); Image(systemName: showEmbedded ? "chevron.up" : "chevron.down") }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
             }
             if showEmbedded {
                 ForEach(Array(tracks.embedded.enumerated()), id: \.offset) { _, value in

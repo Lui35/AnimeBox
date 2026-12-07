@@ -10,8 +10,8 @@ settings:
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
-    CURRENT_PROJECT_VERSION: 11
-    MARKETING_VERSION: 0.6.1
+    CURRENT_PROJECT_VERSION: 12
+    MARKETING_VERSION: 0.6.2
 packages:
   MPVKit:
     url: https://github.com/mpvkit/MPVKit.git

@@ -20,9 +20,24 @@ final class InterfaceUITests: XCTestCase {
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         capture(app, "Settings")
-        app.swipeUp()
+        let playback = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Playback")).firstMatch
+        XCTAssertTrue(playback.isHittable)
+        playback.tap()
+        XCTAssertTrue(app.navigationBars["Playback"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Preferred audio"].exists)
+        let fullscreenTools = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fullscreen tools")).firstMatch
+        XCTAssertTrue(fullscreenTools.exists)
+        XCTAssertTrue(app.staticTexts["Skip interval"].exists)
+        fullscreenTools.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        let tapOption = app.buttons["On tap"]
+        XCTAssertTrue(tapOption.waitForExistence(timeout: 5))
+        tapOption.tap()
+        XCTAssertTrue(app.staticTexts["On tap"].exists)
+        capture(app, "Playback settings and fullscreen preferences")
+        app.navigationBars["Playback"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         let addons = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Add-ons")).firstMatch
-        XCTAssertTrue(addons.waitForExistence(timeout: 5)); addons.tap()
+        XCTAssertTrue(addons.isHittable); addons.tap()
         XCTAssertTrue(app.navigationBars["Add-ons"].waitForExistence(timeout: 5))
         for name in ["AIOStreams", "OpenSubtitles v3", "SubSense", "OpenSubtitles v3+"] {
             let toggle = app.switches["Enable " + name]
@@ -34,7 +49,6 @@ final class InterfaceUITests: XCTestCase {
             }
         }
         capture(app, "Installed add-ons and independent toggles")
-        capture(app, "Settings storage and about")
     }
     @MainActor func testCompactCatchUpEpisodeRowsAndSearch() {
         continueAfterFailure = false

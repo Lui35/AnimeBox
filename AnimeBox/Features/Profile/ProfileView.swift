@@ -2,111 +2,201 @@ import SwiftUI
 
 struct ProfileView: View {
     @EnvironmentObject private var model: AppModel
-    @ObservedObject private var pc = HomePCSettings.shared
-    @AppStorage("playback.blurUnwatchedThumbnails") private var blurUnwatchedThumbnails = false
-    @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
-    @AppStorage("playback.audioLanguage") private var audioLanguage = "ja"
-    @AppStorage("playback.subtitleLanguage") private var subtitleLanguage = "ar"
+    @ObservedObject private var addons = AddonStore.shared
     @State private var showingAniList = false
     @State private var showingGemini = false
-    @State private var showingHomePC = false
-    @ObservedObject private var addons = AddonStore.shared
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                CloudTheme.ink.ignoresSafeArea()
-                Form {
-                    Section {
-                        HStack(spacing: 16) {
-                            CloudLogo(size: 58)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(model.aniList.account?.name ?? "Your AnimeBox").font(.title3.bold())
-                                Text(model.aniList.isConnected ? "Connected to AniList" : "A space for your next story").font(.subheadline).foregroundStyle(CloudTheme.muted)
-                            }
-                        }.padding(.vertical, 12)
+            Form {
+                Section {
+                    NavigationLink {
+                        AddonManagerView(store: addons)
+                    } label: {
+                        SettingsDestination("Add-ons", icon: "puzzlepiece.extension", detail: "\(addons.installed.filter(\.enabled).count) enabled")
                     }
-                    Section {
-                        settingsRow("AniList", subtitle: model.aniList.isConnected ? model.aniList.status : "Your lists, ratings and progress", icon: "person.crop.circle.fill", status: model.aniList.isConnected ? "Connected" : "Connect") { showingAniList = true }
-                    } header: { Text("Accounts & connections") } footer: {
-                        Text("Your private links and access tokens stay in this app’s Keychain.")
-                    }
-                    Section("Playback") {
-                        Picker("Preferred audio", selection: $audioLanguage) {
-                            Text("Japanese").tag("ja"); Text("English").tag("en"); Text("Arabic").tag("ar"); Text("Source default").tag("auto")
-                        }
-                        Picker("Preferred subtitles", selection: $subtitleLanguage) {
-                            Text("Arabic").tag("ar"); Text("English").tag("en"); Text("Japanese").tag("ja"); Text("Off").tag("off")
-                        }
-                        settingsRow("PC enhancement", subtitle: pc.pairing == nil ? "Pair a PC for Anime4K A+A HQ" : pc.name + " · " + HomePCQuality.title(for: pc.resolution), icon: "desktopcomputer", status: pc.pairing == nil ? "Set up" : "Paired") { showingHomePC = true }
-                        Toggle(isOn: $skipFillerEpisodes) {
-                            rowLabel("Skip filler on tap", subtitle: "Hold Play Next to include fillers", icon: "forward.end.fill")
-                        }
-                        Toggle(isOn: $blurUnwatchedThumbnails) {
-                            rowLabel("Hide unwatched thumbnails", subtitle: "Keep upcoming episodes spoiler-free", icon: "eye.slash.fill")
-                        }
-                    }
-                    Section {
-                        NavigationLink { AddonManagerView(store: addons) } label: {
-                            rowLabel("Add-ons", subtitle: "\(addons.installed.filter(\.enabled).count) enabled · playback and subtitle sources", icon: "puzzlepiece.extension.fill")
-                        }
-                    }
-                    Section("Planning") {
-                        settingsRow("Watch planner", subtitle: "Optional Gemini research and saved routes", icon: "list.number") { showingGemini = true }
-                    }
-                    Section {
-                        NavigationLink { DownloadsView(downloads: model.downloads) } label: {
-                            rowLabel("Downloads", subtitle: "Manage episodes and enhanced copies", icon: "arrow.down.circle.fill")
-                        }
-                        ClearAllResumePositionsRow(progress: model.playbackProgress).listRowInsets(EdgeInsets())
-                    } header: { Text("On this device") } footer: {
-                        Text("Clearing resume positions keeps your watched history and AniList list entries.")
-                    }
-                    Section("About") {
-                        LabeledContent { Text(version).foregroundStyle(CloudTheme.muted) } label: { rowLabel("AnimeBox", subtitle: "Native anime discovery and playback", icon: "app.fill") }
-                        NavigationLink("Open-source licenses") { OpenSourceLicensesView() }
-                        Link(destination: URL(string: "https://github.com/Lui35/AnimeBox")!) {
-                            rowLabel("Project & releases", subtitle: "Updates, source and setup guides", icon: "arrow.up.right.square")
-                        }.foregroundStyle(.white)
-                    }
-                    if model.aniList.isConnected {
-                        Section { Button("Disconnect AniList", role: .destructive) { model.disconnectAniList() } } footer: {
-                            Text("Your downloads, plans and local collection stay on this device.")
-                        }
+                    NavigationLink {
+                        PlaybackSettingsView()
+                    } label: {
+                        SettingsDestination("Playback", icon: "play.rectangle", detail: "Languages and controls")
                     }
                 }
-                .scrollContentBackground(.hidden).tint(CloudTheme.cyan)
-                .frame(maxWidth: 760).frame(maxWidth: .infinity)
+                Section("Account & planning") {
+                    Button { showingAniList = true } label: {
+                        SettingsDestination("AniList", icon: "person.crop.circle",
+                                            detail: model.aniList.account?.name ?? "Connect", showsChevron: true)
+                    }.buttonStyle(.plain)
+                    Button { showingGemini = true } label: {
+                        SettingsDestination("Watch planner", icon: "list.number", showsChevron: true)
+                    }.buttonStyle(.plain)
+                }
+                Section("On this device") {
+                    NavigationLink {
+                        DownloadsView(downloads: model.downloads)
+                    } label: {
+                        SettingsDestination("Downloads", icon: "arrow.down.circle")
+                    }
+                    NavigationLink {
+                        DeviceSettingsView(progress: model.playbackProgress)
+                    } label: {
+                        SettingsDestination("Device", icon: "iphone", detail: "Thumbnails and resume")
+                    }
+                    NavigationLink {
+                        AboutSettingsView()
+                    } label: {
+                        SettingsDestination("About", icon: "info.circle")
+                    }
+                }
             }
+            .settingsForm()
             .navigationTitle("Settings")
             .sheet(isPresented: $showingAniList) { AniListSetupView(sync: model.aniList) }
             .sheet(isPresented: $showingGemini) { GeminiSetupView(settings: model.gemini) }
-            .sheet(isPresented: $showingHomePC) { HomePCSetupView() }
         }
     }
-    private var version: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0")
-            + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1") + ")"
+}
+
+private struct SettingsDestination: View {
+    let title: String
+    let icon: String
+    var detail: String?
+    var showsChevron = false
+
+    init(_ title: String, icon: String, detail: String? = nil, showsChevron: Bool = false) {
+        self.title = title
+        self.icon = icon
+        self.detail = detail
+        self.showsChevron = showsChevron
     }
-    private func rowLabel(_ title: String, subtitle: String, icon: String) -> some View {
+
+    var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(CloudTheme.cyan)
-                .frame(width: 32, height: 32).background(CloudTheme.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                Text(subtitle).font(.caption).foregroundStyle(CloudTheme.muted).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: icon)
+                .font(.body.weight(.medium))
+                .foregroundStyle(CloudTheme.cyan)
+                .frame(width: 25)
+                .accessibilityHidden(true)
+            Text(title).font(.body.weight(.medium))
+            Spacer(minLength: 8)
+            if let detail {
+                Text(detail).font(.caption).foregroundStyle(CloudTheme.muted)
+                    .multilineTextAlignment(.trailing)
             }
-        }.padding(.vertical, 5)
+            if showsChevron {
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                    .foregroundStyle(CloudTheme.muted).accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
-    private func settingsRow(_ title: String, subtitle: String, icon: String, status: String? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                rowLabel(title, subtitle: subtitle, icon: icon)
-                Spacer(minLength: 8)
-                if let status { Text(status).font(.caption.weight(.medium)).foregroundStyle(CloudTheme.cyan).lineLimit(1) }
-                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(CloudTheme.muted).accessibilityHidden(true)
-            }.frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+}
+
+private struct PlaybackSettingsView: View {
+    @AppStorage("playback.audioLanguage") private var audioLanguage = "ja"
+    @AppStorage("playback.subtitleLanguage") private var subtitleLanguage = "ar"
+    @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
+    @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
+    @AppStorage("playback.fullscreen.showToolsOnTap") private var showToolsOnTap = false
+    @AppStorage("playback.fullscreen.controlsTimeout") private var controlsTimeout = 3
+    @AppStorage("playback.seekInterval") private var seekInterval = 15
+    @ObservedObject private var pc = HomePCSettings.shared
+    @State private var showingHomePC = false
+
+    var body: some View {
+        Form {
+            Section("Languages") {
+                Picker("Preferred audio", selection: $audioLanguage) {
+                    Text("Japanese").tag("ja"); Text("English").tag("en"); Text("Arabic").tag("ar"); Text("Source default").tag("auto")
+                }
+                Picker("Preferred subtitles", selection: $subtitleLanguage) {
+                    Text("Arabic").tag("ar"); Text("English").tag("en"); Text("Japanese").tag("ja"); Text("Off").tag("off")
+                }
+            }
+            Section("Controls") {
+                Picker("Fullscreen tools", selection: $showToolsOnTap) {
+                    Text("On swipe up").tag(false)
+                    Text("On tap").tag(true)
+                }
+                Picker("Hide fullscreen controls", selection: $controlsTimeout) {
+                    Text("After 3 seconds").tag(3)
+                    Text("After 5 seconds").tag(5)
+                    Text("Manually").tag(0)
+                }
+                Picker("Skip interval", selection: $seekInterval) {
+                    Text("10 seconds").tag(10)
+                    Text("15 seconds").tag(15)
+                    Text("30 seconds").tag(30)
+                }
+            }
+            Section("Episodes") {
+                Toggle("Show Skip intro", isOn: $introSkipEnabled)
+                Toggle("Skip filler on tap", isOn: $skipFillerEpisodes)
+            }
+            Section {
+                Button { showingHomePC = true } label: {
+                    SettingsDestination("PC enhancement", icon: "desktopcomputer",
+                                        detail: pc.pairing == nil ? "Set up" : pc.name, showsChevron: true)
+                }.buttonStyle(.plain)
+            }
+        }
+        .settingsForm()
+        .navigationTitle("Playback")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingHomePC) { HomePCSetupView() }
+    }
+}
+
+private struct DeviceSettingsView: View {
+    @AppStorage("playback.blurUnwatchedThumbnails") private var blurUnwatchedThumbnails = false
+    @ObservedObject var progress: PlaybackProgressStore
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Hide unwatched thumbnails", isOn: $blurUnwatchedThumbnails)
+            }
+            Section {
+                ClearAllResumePositionsRow(progress: progress).listRowInsets(EdgeInsets())
+            } footer: {
+                Text("Clearing resume positions keeps your watched history.")
+            }
+        }
+        .settingsForm()
+        .navigationTitle("Device")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AboutSettingsView: View {
+    private var version: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "\(version) (\(build))"
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: version)
+                NavigationLink("Open-source licenses") { OpenSourceLicensesView() }
+                Link("Project & releases", destination: URL(string: "https://github.com/Lui35/AnimeBox")!)
+            }
+        }
+        .settingsForm()
+        .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private extension View {
+    func settingsForm() -> some View {
+        scrollContentBackground(.hidden)
+            .tint(CloudTheme.cyan)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+            .background { CloudTheme.ink.ignoresSafeArea() }
     }
 }
 
