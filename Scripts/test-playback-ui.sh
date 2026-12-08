@@ -47,6 +47,14 @@ s+='''
         PRODUCT_BUNDLE_IDENTIFIER: com.alilui.animebox.playback.uitests
         GENERATE_INFOPLIST_FILE: YES
 ''';p.write_text(s)
+# Only the disposable fixture accepts its loopback HTTP media and injects subtitle responses.
+p=root/'AnimeBox/Networking/PlaybackSources.swift'
+s=p.read_text().replace('url.scheme == "https", url.host != nil, seen.insert',
+                        '(url.scheme == "https" || url.host == "127.0.0.1"), url.host != nil, seen.insert')
+p.write_text(s)
+p=root/'AnimeBox/Features/Detail/AnimeDetailView.swift'
+s=p.read_text().replace('StateObject private var tracks = PlaybackTracks()', 'StateObject private var tracks = PlaybackTracks(subtitleSession: PlaybackFixture.session())')
+p.write_text(s)
 p=root/'AnimeBox/AnimeBoxApp.swift';s=p.read_text();a=s.index('        WindowGroup {');b=s.index('\n    }\n}',a)
 s=s[:a]+'        WindowGroup { PlaybackFixture() }'+s[b:];p.write_text(s)
 PY

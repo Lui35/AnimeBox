@@ -659,8 +659,6 @@ struct EpisodeRow: View {
 }
 
 struct PlayerSheet: View {
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Environment(\.displayScale) private var displayScale
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let anime: Anime
@@ -686,6 +684,17 @@ struct PlayerSheet: View {
     @State private var pcReleaseKey: String?
     @State private var subtitleSearchTask: Task<Void, Never>?
     @State private var sources: [StreamCandidate] = []
+    @State private var sourcesLoading = true
+    @State private var sourceError: String?
+    @State private var sourceRequest = UUID()
+    @State private var resumeOverride: Double?
+    @State private var playbackRequested = false
+    @AppStorage("playback.introDB.endpoint") private var introDBEndpoint = IntroDBClient.defaultEndpoint
+    @State private var segmentResponse = IntroDBSegments()
+    private var playbackSegments: [PlaybackSegmentKind: IntroSkipInterval] {
+        segmentResponse.playbackIntervals(duration: assetDuration, chapters: player?.chapters ?? [])
+    }
+    private var outroSkip: IntroSkipInterval? { playbackSegments[.postCredits] == nil ? playbackSegments[.outro] : nil }
     @State private var selectedSource: StreamCandidate?
     @State private var forceStream = false
     @State private var homePCSession: HomePCPlayback?
@@ -708,8 +717,6 @@ struct PlayerSheet: View {
     @State private var nextPreloadEpisodeID: String?
     @State private var showingPCSetup = false
     @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
-    @State private var introSkip: IntroSkipInterval?
-    @State private var outroSkip: IntroSkipInterval?
     @State private var introPreparation = IntroSkipPreparation.preparing
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
     @AppStorage private var nextEpisodeLeadTime: Int
@@ -739,7 +746,21 @@ struct PlayerSheet: View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                if !isFullscreen { episodePage }
+                if !isFullscreen {
+                    if showingUpNext && immediateNextEpisode == nil {
+                        upNextPanel
+                            .overlay(alignment: .topLeading) {
+                                Button("Close", action: closePlayer).frame(minHeight: 44).padding(16)
+                            }
+                    } else if !downloadedPlayback {
+                        PlaybackSourcesView(anime: anime, episode: episode,
+                            position: resumeOverride ?? progressStore.progress(for: episode.id)?.position ?? 0,
+                            results: sources, loading: sourcesLoading, error: sourceError,
+                            hasDownload: model.downloads.localURL(for: episode.id) != nil,
+                            select: selectPlaybackSource, playDownload: openDownload,
+                            retry: { sourceRequest = UUID() }, close: closePlayer)
+                    }
+                }
             }
             .navigationTitle(episode.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -751,38 +772,39 @@ struct PlayerSheet: View {
             }
         }
         .preferredColorScheme(.dark)
-        .task(id: retryToken) {
-            guard player == nil else { return }
-            await preparePlayback(requestID: retryToken)
-        }
-        .task(id: "\(episode.id)|\(assetDuration)|\(introSkipEnabled)|\(String(describing: player.map(ObjectIdentifier.init)))") {
-            introSkip = nil
-            introPreparation = .preparing
-            // Session assignment precedes bridge readiness; wait for its actual player.
-            guard let playbackPlayer = player, assetDuration > 0, let number = episode.episodeNumber else { return }
-            let session = homePCSession
-            let interval = await IntroSkipService.shared.intro(anime: anime, episode: number, duration: assetDuration,
-                linkedAniListID: model.aniList.linkedMediaID(for: anime.id))
-            guard !Task.isCancelled, player === playbackPlayer else { return }
-            introSkip = interval
-            if introSkipEnabled, usesHomePC, let interval, let session {
-                do {
-                    try await session.prepareIntroSkip(at: interval.end)
-                    guard !Task.isCancelled, homePCSession === session else { return }
-                    introPreparation = .ready
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    introPreparation = .failed(error.localizedDescription)
-                }
+        .task {
+            if downloadedPlayback {
+                playbackRequested = true
+                isFullscreen = true
             }
         }
-        .task(id: "\(episode.id)|\(assetDuration)|\(String(describing: player.map(ObjectIdentifier.init)))") {
-            outroSkip = nil
-            guard let playbackPlayer = player, assetDuration > 0, let number = episode.episodeNumber else { return }
-            let ending = await IntroSkipService.shared.outro(anime: anime, episode: number, duration: assetDuration,
-                linkedAniListID: model.aniList.linkedMediaID(for: anime.id))
-            guard !Task.isCancelled, player === playbackPlayer else { return }
-            outroSkip = ending
+        .task(id: "\(episode.id)|\(sourceRequest)") {
+            guard !downloadedPlayback else { return }
+            await loadSources()
+        }
+        .task(id: retryToken) {
+            guard playbackRequested, player == nil else { return }
+            await preparePlayback(requestID: retryToken)
+        }
+        .task(id: "\(episode.id)|\(introDBEndpoint)") {
+            segmentResponse = .init()
+            let id = episode.id
+            let segments = try? await model.api.playbackSegments(epID: id, isMovie: anime.format == "MOVIE", endpoint: introDBEndpoint)
+            guard !Task.isCancelled, episode.id == id else { return }
+            if let segments { segmentResponse = segments }
+        }
+        .task(id: "\(episode.id)|\(assetDuration)|\(playbackSegments[.intro]?.end ?? 0)|\(introSkipEnabled)|\(String(describing: player.map(ObjectIdentifier.init)))") {
+            introPreparation = .preparing
+            guard introSkipEnabled, usesHomePC, let session = homePCSession,
+                  let interval = playbackSegments[.intro] else { return }
+            do {
+                try await session.prepareIntroSkip(at: interval.end)
+                guard !Task.isCancelled, homePCSession === session else { return }
+                introPreparation = .ready
+            } catch {
+                guard !Task.isCancelled, homePCSession === session else { return }
+                introPreparation = .failed(error.localizedDescription)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             displaySleep.update(isPlaybackActive: false, isAppActive: false)
@@ -823,10 +845,9 @@ struct PlayerSheet: View {
                 isHomePC: $usesHomePC,
                 continueOriginal: continueOriginalPlayback,
                 panel: { AnyView(playbackPanel($0, sidebar: true)) },
-                introSkip: $introSkip,
-                outroSkip: $outroSkip,
+                segments: playbackSegments,
+                outroSkip: outroSkip,
                 showingPCSetup: $showingPCSetup,
-                isPresented: $isFullscreen,
                 anime: anime,
                 preparationMessage: preparationMessage,
                 episodes: episodes,
@@ -837,95 +858,45 @@ struct PlayerSheet: View {
                 playNext: playNextEpisode,
                 playAlternate: playAlternateNextEpisode,
                 error: $error,
-                retry: retryPlayback
+                retry: retryPlayback,
+                offlinePlayback: downloadedPlayback,
+                backToSources: downloadedPlayback ? closePlayer : returnToSources
             )
         }
     }
 
-    private var episodePage: some View {
-        GeometryReader { geometry in
-            let width = min(geometry.size.width, 760)
-            let aspectHeight = floor(width * 9 / 16 * displayScale) / displayScale
-            let videoHeight = verticalSizeClass == .compact ? min(aspectHeight, 135) : aspectHeight
-            VStack(spacing: 0) {
-                PlaybackSurface(player: player)
-                    .overlay {
-                        if playbackReady {
-                            SubtitleOverlay(tracks: tracks, controlsVisible: false)
-                            if buffering { ProgressView().tint(.white).accessibilityLabel("Buffering video") }
-                        } else {
-                            playerPlaceholder
-                        }
-                    }
-                    .accessibilityElement(children: playbackReady ? .ignore : .contain)
-                    .accessibilityLabel("Episode video")
-                    .accessibilityIdentifier("episode-video")
-                    .frame(width: width, height: videoHeight)
-
-                playerHeader
-                PlaybackControls(
-                    player: player, hasSources: !sources.isEmpty, areVisible: true, onInteraction: { _ in updateDisplaySleep() },
-                    toggleFullscreen: enterFullscreen, selectedPanel: inspectorTab,
-                    onOpenPanel: { inspectorTab = inspectorTab == $0 ? nil : $0 }, inline: true
-                ) { EmptyView() }
-                .padding(.bottom, 10)
-
-                if let inspectorTab {
-                    playbackPanel(inspectorTab)
-                        .padding(.horizontal, 12)
-                } else {
-                    ScrollView {
-                        if playbackReady, let player {
-                            HStack(alignment: .bottom, spacing: 16) {
-                                if introSkipEnabled, let introSkip {
-                                    IntroSkipButton(player: player, interval: introSkip)
-                                }
-                                Spacer(minLength: 16)
-                                if !showingUpNext, let immediateNextEpisode {
-                                    NextEpisodeButton(
-                                        player: player, episode: immediateNextEpisode, preferredEpisode: nextEpisode,
-                                        alternateEpisode: alternateNextEpisode, skippingFillers: watchPlanBoundary == nil && skipFillerEpisodes,
-                                        playAlternate: playAlternateNextEpisode, leadTime: nextEpisodeLeadTime,
-                                        outro: outroSkip, isEpisodeComplete: false, action: playNextEpisode
-                                    )
-                                }
-                            }.padding(.horizontal, 12)
-                        }
-                        if showingUpNext { upNextPanel }
-                    }
-                    .frame(maxHeight: .infinity)
-                }
-            }
-            .padding(.bottom, 8)
-            .frame(maxWidth: 820)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    private func loadSources() async {
+        sourcesLoading = true
+        sourceError = nil
+        let id = episode.id
+        do {
+            let results = try await model.api.playbackSources(epID: id)
+            guard !Task.isCancelled, episode.id == id else { return }
+            sources = results
+        } catch {
+            guard !Task.isCancelled, episode.id == id else { return }
+            sourceError = (error as? LocalizedError)?.errorDescription ?? "Could not load playback sources."
         }
-        .background(CloudTheme.ink)
+        sourcesLoading = false
     }
 
-    private var playerPlaceholder: some View {
-        EpisodePlaybackLoadingView(anime: anime, episode: episode, message: preparationMessage,
-                                   error: error, retry: retryPlayback,
-                                   continueOriginal: usesHomePC ? continueOriginalPlayback : nil)
+    private func openDownload() {
+        selectedSource = nil
+        forceStream = false
+        forceHomePC = false
+        preferEnhancedDownload = false
+        playbackRequested = true
+        isFullscreen = true
+        retryToken = UUID()
     }
 
-    private var playerHeader: some View {
-        HStack(spacing: 6) {
-            Button(action: closePlayer) { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close player")
-            VStack(alignment: .leading, spacing: 4) {
-                Text(anime.name).font(.headline).lineLimit(1)
-                Text(episode.displayTitle + (player != nil && usesHomePC ? " · Home PC" : player != nil && downloadedPlayback ? " · Offline" : ""))
-                    .font(.caption).foregroundStyle(CloudTheme.muted).lineLimit(1)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            playbackSettingsMenu.disabled(!playbackReady)
-            Button(action: enterFullscreen) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Enter full screen")
-            .disabled(!playbackReady)
-        }
-        .buttonStyle(.plain).foregroundStyle(.white)
-        .padding(.horizontal, 12).padding(.vertical, 4)
+    private func returnToSources() {
+        if let player, playbackReady { resumeOverride = player.position }
+        playbackRequested = false
+        tearDownPlayer()
+        showingUpNext = false
+        retryToken = UUID()
+        isFullscreen = false
     }
 
     private var isPlayingEnhancedCopy: Bool {
@@ -1001,9 +972,9 @@ struct PlayerSheet: View {
             }
             Menu("Intro & outro") {
                 Toggle("Show Skip intro button", isOn: $introSkipEnabled)
-                if let introSkip { Text("Timings by \(introSkip.provider)") }
-                else { Text("AniSkip with Anime Skip fallback") }
-                if usesHomePC, introSkipEnabled, introSkip != nil, let message = introPreparation.message { Text(message) }
+                if let introSkip = playbackSegments[.intro] { Text("Timings by \(introSkip.provider)") }
+                else { Text("File chapters and IntroDB") }
+                if usesHomePC, introSkipEnabled, playbackSegments[.intro] != nil, let message = introPreparation.message { Text(message) }
                 if let outroSkip { Text("Next episode timing by \(outroSkip.provider)") }
             }
         } label: {
@@ -1019,7 +990,7 @@ struct PlayerSheet: View {
     private func playbackPanel(_ tab: PlaybackPanelTab, sidebar: Bool = false) -> some View {
         PlaybackPanel(close: { inspectorTab = nil }, tracks: tracks, player: player,
             releaseName: selectedSource?.filename ?? selectedSource?.title ?? (usesHomePC ? "Home PC enhanced playback" : "Saved video"),
-            sources: sources, selectedSourceID: selectedSource?.id, selectSource: selectPlaybackSource,
+            selectedSource: selectedSource, sources: sources, selectedSourceID: selectedSource?.id, selectSource: selectPlaybackSource,
             findSubtitles: { startSubtitleLookup(force: true) }, onReplay: { showingUpNext = false },
             pcAudio: usesHomePC ? pcAudioTracks : [], pcSubtitles: usesHomePC ? pcSubtitleTracks : [],
             selectedPCAudio: pcAudioIndex >= 0 ? pcAudioIndex : (pcActiveAudioIndex ?? -1),
@@ -1040,8 +1011,14 @@ struct PlayerSheet: View {
     }
 
     private func selectPlaybackSource(_ source: StreamCandidate) {
+        if let player, playbackReady { resumeOverride = player.position }
         error = nil
         selectedSource = source
+        preferEnhancedDownload = false
+        forceHomePC = false
+        bypassHomePC = false
+        playbackRequested = true
+        isFullscreen = true
         pcAudioIndex = -1; pcAudioLanguage = nil
         forceStream = true
         tearDownPlayer(deactivateAudio: false)
@@ -1132,7 +1109,7 @@ struct PlayerSheet: View {
             var headers: [String: String] = [:]
             let settings = HomePCSettings.shared
             let local = forceStream ? nil : model.downloads.localURL(for: episode.id, originalOnly: bypassHomePC && !preferEnhancedDownload)
-            if forceHomePC || (!bypassHomePC && local == nil && !downloadedPlayback && settings.enabled && settings.pairing != nil) {
+            if forceHomePC || (!bypassHomePC && local == nil && !downloadedPlayback && settings.enabled && settings.pairing != nil && selectedSource?.isPCCompatible == true) {
                 usesHomePC = true
                 updateDisplaySleep()
                 let session = try await createPCSession()
@@ -1167,12 +1144,7 @@ struct PlayerSheet: View {
             } else if downloadedPlayback {
                 throw DownloadError.missing
             } else {
-                if sources.isEmpty {
-                    let resolved = try await model.api.playbackSources(epID: episode.id)
-                    guard requestIsCurrent(requestID) else { return }
-                    sources = resolved
-                }
-                guard let source = selectedSource ?? sources.first else {
+                guard let source = selectedSource else {
                     throw APIError.emptyPlayback
                 }
                 selectedSource = source
@@ -1201,7 +1173,7 @@ struct PlayerSheet: View {
                 : (selectedSource?.cacheKey ?? pcReleaseKey)
             let newPlayer = PlaybackSession()
             player = newPlayer
-            lastSavedPosition = progressStore.progress(for: episode.id)?.position ?? 0
+            lastSavedPosition = resumeOverride ?? progressStore.progress(for: episode.id)?.position ?? 0
             installPlaybackCallbacks(on: newPlayer, requestID: requestID, requiresEpisodeAudio: !url.isFileURL && !usesHomePC)
             try newPlayer.open(url, headers: headers, at: lastSavedPosition)
         } catch is CancellationError {
@@ -1312,15 +1284,27 @@ struct PlayerSheet: View {
     }
 
     private func playEpisode(_ nextEpisode: Episode) {
-        sources = []; selectedSource = nil; forceStream = false; pcAudioIndex = -1; pcAudioLanguage = nil
         guard player != nil else { return }
         tearDownPlayer(deactivateAudio: false, preservePreload: true)
         if !showingUpNext {
             progressStore.clear(episodeID: episode.id)
             library.completePlayback(of: episode, anime: anime, episodes: episodesForWatchStatus)
         }
+        sources = []
+        sourcesLoading = true
+        sourceError = nil
+        selectedSource = nil
+        forceStream = false
+        forceHomePC = false
+        preferEnhancedDownload = false
+        resumeOverride = nil
+        pcAudioIndex = -1
+        pcAudioLanguage = nil
+        segmentResponse = .init()
         episode = nextEpisode
         showingUpNext = false
+        playbackRequested = downloadedPlayback
+        isFullscreen = downloadedPlayback
         retryToken = UUID()
     }
 
@@ -1372,7 +1356,7 @@ struct PlayerSheet: View {
             case .ended:
                 progressStore.clear(episodeID: episode.id)
                 library.completePlayback(of: episode, anime: anime, episodes: episodesForWatchStatus)
-                if watchPlanBoundary != nil, immediateNextEpisode == nil { isFullscreen = false }
+                if immediateNextEpisode == nil, watchPlanBoundary != nil { isFullscreen = false }
                 withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { showingUpNext = true }
                 updateDisplaySleep()
             }
@@ -1404,11 +1388,6 @@ struct PlayerSheet: View {
         library.recordPlayback(of: episode, anime: anime, episodes: episodesForWatchStatus, position: position, duration: duration)
     }
 
-    private func enterFullscreen() {
-        inspectorTab = nil
-        isFullscreen = true
-    }
-
     private func preloadNextEpisodeIfNeeded(position: Double, duration: Double) {
         guard usesHomePC, player?.isPlaying == true,
               NextEpisodeTiming.isNearEnd(position: position, duration: duration, leadTime: 120),
@@ -1430,8 +1409,7 @@ struct PlayerSheet: View {
     private func tearDownPlayer(deactivateAudio: Bool = true, preservePreload: Bool = false) {
         subtitleSearchTask?.cancel(); subtitleSearchTask = nil
         tracks.detach()
-        introSkip = nil
-        outroSkip = nil
+        assetDuration = 0
         nextPreloadTask?.cancel()
         nextPreloadTask = nil
         nextPreloadEpisodeID = nil
@@ -1498,11 +1476,10 @@ private struct FullscreenPlaybackView: View {
     @Binding var isHomePC: Bool
     let continueOriginal: () -> Void
     let panel: (PlaybackPanelTab) -> AnyView
-    @Binding var introSkip: IntroSkipInterval?
-    @Binding var outroSkip: IntroSkipInterval?
+    let segments: [PlaybackSegmentKind: IntroSkipInterval]
+    let outroSkip: IntroSkipInterval?
     @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
     @Binding var showingPCSetup: Bool
-    @Binding var isPresented: Bool
     let anime: Anime
     let preparationMessage: String
     let episodes: [Episode]
@@ -1515,6 +1492,8 @@ private struct FullscreenPlaybackView: View {
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
     @Binding var error: String?
     let retry: () -> Void
+    let offlinePlayback: Bool
+    let backToSources: () -> Void
     @AppStorage("playback.fullscreen.showToolsOnTap") private var showToolsOnTap = false
     @AppStorage("playback.fullscreen.controlsTimeout") private var controlsTimeout = 3
     @State private var controlsAreVisible = true
@@ -1571,12 +1550,19 @@ private struct FullscreenPlaybackView: View {
 
                 PlaybackControls(
                     player: player, hasSources: hasSources, areVisible: controlsAreVisible,
-                    onInteraction: scheduleControlFade, toggleFullscreen: { isPresented = false }
+                    onInteraction: scheduleControlFade, toggleFullscreen: backToSources
                 ) {
                     if controlsAreVisible {
                         if showExtraControls { extraControls(in: geometry.size) }
                         else { episodeActions }
                     }
+                }
+
+                if playbackReady, introSkipEnabled, let player, inspectorTab == nil {
+                    SegmentSkipButton(player: player, segments: segments)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 16)
+                        .padding(.bottom, controlsAreVisible ? 119 : 44)
                 }
 
                 if let level {
@@ -1605,7 +1591,17 @@ private struct FullscreenPlaybackView: View {
                     .padding(.leading, 6)
                     .shadow(color: .black, radius: 4)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 0) {
+                        ForEach([PlaybackPanelTab.subtitles, .audio, .info]) { tab in
+                            Button {
+                                revealExtraControls()
+                                selectPanel(tab)
+                            } label: {
+                                Image(systemName: tab.icon).frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .disabled(!playbackReady)
+                            .accessibilityLabel("Open \(tab.rawValue.lowercased()) panel")
+                        }
                         Button {
                             if showExtraControls { collapseExtraControls() } else { revealExtraControls() }
                         } label: {
@@ -1614,12 +1610,15 @@ private struct FullscreenPlaybackView: View {
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel(showExtraControls ? "Hide extra playback controls" : "More playback controls")
-                        Button { isPresented = false } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        Button(action: {
+                            if showExtraControls { collapseExtraControls() }
+                            backToSources()
+                        }) {
+                            Image(systemName: "chevron.left")
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("Exit full screen")
+                        .accessibilityLabel(offlinePlayback ? "Close player" : "Back to Sources")
                     }
                     .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
                 }
@@ -1705,7 +1704,8 @@ private struct FullscreenPlaybackView: View {
             }
             HStack(spacing: 0) {
                 PlaybackPanelLauncher(onSelect: selectPanel, selection: inspectorTab,
-                                      playbackReady: playbackReady, sourcesReady: hasSources, compact: true)
+                                      playbackReady: playbackReady, sourcesReady: !offlinePlayback, compact: true,
+                                      tabs: offlinePlayback ? [.playback] : [.sources, .playback])
                 if playbackReady, tracks.selectedSubtitle != "off", !showSubtitleQuickControls {
                     Button { showSubtitleQuickControls = true } label: {
                         Image(systemName: "textformat.size")
@@ -1714,13 +1714,6 @@ private struct FullscreenPlaybackView: View {
                     }
                     .accessibilityLabel("Subtitle adjustments")
                 }
-                Button { selectPanel(.playback) } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Playback settings")
-                .disabled(!playbackReady)
             }
             .buttonStyle(.plain)
         }
@@ -1733,9 +1726,6 @@ private struct FullscreenPlaybackView: View {
     @ViewBuilder private var episodeActions: some View {
         if playbackReady, let player {
             HStack(alignment: .bottom, spacing: 16) {
-                if introSkipEnabled, let introSkip {
-                    IntroSkipButton(player: player, interval: introSkip)
-                }
                 Spacer(minLength: 16)
                 if let nextEpisode = episodes.nextEpisode(after: episode) {
                     NextEpisodeButton(
@@ -1752,7 +1742,11 @@ private struct FullscreenPlaybackView: View {
     }
 
     private func selectPanel(_ tab: PlaybackPanelTab) {
-        inspectorTab = inspectorTab == tab ? nil : tab
+        if tab == .sources {
+            backToSources()
+        } else {
+            inspectorTab = inspectorTab == tab ? nil : tab
+        }
     }
 
     private func toggleControls() {
@@ -1787,7 +1781,7 @@ private struct FullscreenPlaybackView: View {
 
     private func handleSwipeDown() {
         if showExtraControls { collapseExtraControls() }
-        else { isPresented = false }
+        else { backToSources() }
     }
 
     private func scheduleControlFade(whileScrubbing: Bool = false) {
@@ -1900,22 +1894,25 @@ private enum IntroSkipPreparation: Equatable {
     }
 }
 
-private struct IntroSkipButton: View {
+private struct SegmentSkipButton: View {
     @ObservedObject var player: PlaybackSession
-    let interval: IntroSkipInterval
+    let segments: [PlaybackSegmentKind: IntroSkipInterval]
 
     var body: some View {
-        if interval.contains(player.position) {
-            Button { player.seek(to: interval.end) } label: {
-                Label("Skip intro", systemImage: "forward.end.fill")
+        if let kind = PlaybackSegmentKind.allCases.first(where: {
+            guard $0 != .postCredits, let range = segments[$0] else { return false }
+            return player.position >= range.start && player.position < range.end
+        }),
+           let segment = segments[kind] {
+            Button { player.seek(to: segment.end) } label: {
+                Label(kind.buttonLabel, systemImage: "forward.end.fill")
                     .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16).frame(minHeight: 44)
-                    .background(CloudTheme.cyan, in: Capsule())
-                    .foregroundStyle(.black)
+                    .padding(.horizontal, 14).frame(minHeight: 44)
+                    .background(.black.opacity(0.82), in: Capsule())
+                    .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("intro-skip")
-            .accessibilityHint("Jump past the opening")
+            .accessibilityIdentifier("skip-" + kind.rawValue)
         }
     }
 }

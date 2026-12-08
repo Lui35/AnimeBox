@@ -1,9 +1,9 @@
 import SwiftUI
 
 enum PlaybackPanelTab: String, CaseIterable, Identifiable {
-    case subtitles = "Subtitles", audio = "Audio", sources = "Sources", playback = "Video"
+    case subtitles = "Subtitles", audio = "Audio", sources = "Sources", playback = "Video", info = "Info"
     var id: Self { self }
-    var icon: String { switch self { case .subtitles: "captions.bubble"; case .audio: "waveform"; case .sources: "rectangle.stack"; case .playback: "slider.horizontal.3" } }
+    var icon: String { switch self { case .subtitles: "captions.bubble"; case .audio: "waveform"; case .sources: "rectangle.stack"; case .playback: "slider.horizontal.3"; case .info: "info.circle" } }
 }
 
 struct PlaybackPanelLauncher: View {
@@ -12,9 +12,10 @@ struct PlaybackPanelLauncher: View {
     var playbackReady = true
     var sourcesReady = true
     var compact = false
+    var tabs = PlaybackPanelTab.allCases
     var body: some View {
         HStack(spacing: 8) {
-            ForEach(PlaybackPanelTab.allCases) { tab in
+            ForEach(tabs) { tab in
                 Button { onSelect(tab) } label: {
                     VStack(spacing: 4) {
                         Image(systemName: tab.icon).font(.body.weight(.semibold))
@@ -43,6 +44,7 @@ struct PlaybackPanel: View {
     @ObservedObject var tracks: PlaybackTracks
     let player: PlaybackSession?
     let releaseName: String
+    var selectedSource: StreamCandidate?
     let sources: [StreamCandidate]
     let selectedSourceID: String?
     let selectSource: (StreamCandidate) -> Void
@@ -62,20 +64,17 @@ struct PlaybackPanel: View {
     @State private var subtitleFilter = ""
     @State private var showSubtitleAdjustments = false
     @State private var requestedOnlineResults = false
-    @State private var showEmbedded = false
     @State private var languageFilter = "all"
     @State private var providerFilter = "all"
     @FocusState private var filterFocused: Bool
     @State private var syncFrame: SyncFrame?
     @State private var speed: Float = 1
     @State private var shouldResumeAfterSync = false
-    @State private var lastPreviewedSubtitle: String?
     @AppStorage("playback.videoFit") private var videoFit = "fit"
     @AppStorage("playback.subtitleSize") private var subtitleSize = 20.0
     @AppStorage("playback.subtitlePosition") private var subtitlePosition = 0.9
     @AppStorage("playback.subtitleAlignment") private var subtitleAlignment = "center"
     @AppStorage("playback.subtitleBackgroundOpacity") private var backgroundOpacity = 0.0
-    @AppStorage("playback.subtitleReplayOnChange") private var replayOnChange = false
     @ObservedObject private var addons = AddonStore.shared
     private var addonEnabled: Bool { addons.installed.contains { $0.kind == .subtitles && $0.enabled } }
     var body: some View {
@@ -110,6 +109,7 @@ struct PlaybackPanel: View {
                         case .audio: audioContent
                         case .sources: sourceContent
                         case .playback: videoContent
+                        case .info: technicalContent
                         }
                     }.padding(12)
                 }
@@ -126,18 +126,15 @@ struct PlaybackPanel: View {
         .overlay { shape.strokeBorder(.white.opacity(0.12)).allowsHitTesting(false) }
         .onAppear {
             speed = player?.speed ?? 1
-            lastPreviewedSubtitle = tracks.selectedSubtitle
+            if let selected = tracks.activeSubtitleLanguage, subtitleLanguages.contains(selected) {
+                languageFilter = selected
+            }
         }
         .task(id: shouldLoadOnlineResults) {
             guard shouldLoadOnlineResults else { return }
             requestedOnlineResults = true
             findSubtitles()
         }
-        .onChange(of: tracks.selectedSubtitle) { _, value in
-            if value == "off" { lastPreviewedSubtitle = nil }
-            replayReadySelection()
-        }
-        .onChange(of: tracks.isLoadingSubtitle) { _, _ in replayReadySelection() }
         .onDisappear { finishSync() }
     }
 
@@ -157,18 +154,22 @@ struct PlaybackPanel: View {
                     Text(tracks.selectedSubtitleName).font(.subheadline.weight(.semibold)).lineLimit(2)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 if tracks.isLoadingSubtitle { ProgressView().accessibilityLabel("Loading selected subtitles") }
-                Button("Off") { tracks.off() }.frame(minWidth: 44, minHeight: 44).foregroundStyle(CloudTheme.cyan)
+                Button("Off") { tracks.off() }.frame(minWidth: 44, minHeight: 44)
+                    .foregroundStyle(tracks.selectedSubtitle == "off" ? CloudTheme.cyan : .white)
+                    .accessibilityAddTraits(tracks.selectedSubtitle == "off" ? .isSelected : [])
             }
-            Button { showEmbedded.toggle() } label: {
-                HStack { Text("In this video · \(tracks.embedded.count + pcSubtitles.count) tracks"); Spacer(); Image(systemName: showEmbedded ? "chevron.up" : "chevron.down") }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+            Picker("Subtitle language", selection: $languageFilter) {
+                Text("All languages").tag("all")
+                ForEach(subtitleLanguages, id: \.self) { language in
+                    Text(TrackLanguage.name(language)).tag(language)
+                }
+            }.pickerStyle(.menu)
+            ForEach(tracks.embedded.filter { matchesFilter($0.displayName, language: $0.language ?? "und") }) { value in
+                choice(value.displayName, detail: ["Embedded", value.codec?.uppercased()].compactMap { $0 }.joined(separator: " · "),
+                       selected: tracks.selectedSubtitle == "embedded:" + value.displayName) { tracks.selectEmbedded(value) }
             }
-            if showEmbedded {
-                ForEach(Array(tracks.embedded.enumerated()), id: \.offset) { _, value in
-                    choice(value.displayName, detail: "Embedded", selected: tracks.selectedSubtitle == "embedded:" + value.displayName) { tracks.selectEmbedded(value) }
-                }
-                ForEach(pcSubtitles) { value in
-                    choice(value.name, detail: "Home PC", selected: tracks.selectedSubtitle == "pc:\(value.index)") { selectPCSubtitle?(value) }
-                }
+            ForEach(pcSubtitles.filter { matchesFilter($0.name, language: $0.language ?? "und") }) { value in
+                choice(value.name, detail: "Embedded · Home PC", selected: tracks.selectedSubtitle == "pc:\(value.index)") { selectPCSubtitle?(value) }
             }
             Text("Online subtitles").font(.subheadline.weight(.semibold))
             HStack(spacing: 8) {
@@ -178,17 +179,10 @@ struct PlaybackPanel: View {
                 Button(action: findSubtitles) { Image(systemName: "arrow.clockwise").frame(width: 44, height: 44) }
                     .disabled(tracks.isFindingSubtitles || !addonEnabled).accessibilityLabel("Find online subtitles")
             }.padding(.leading, 12).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-            HStack {
-                Picker("Language", selection: $languageFilter) {
-                    Text("All languages").tag("all")
-                    ForEach(Array(Set(tracks.external.map { TrackLanguage.normalized($0.lang) ?? $0.lang })).sorted(), id: \.self) { language in Text(TrackLanguage.name(language)).tag(language) }
-                }.labelsHidden().accessibilityLabel("Filter subtitle language")
-                Spacer(minLength: 8)
-                Picker("Provider", selection: $providerFilter) {
-                    Text("All providers").tag("all")
-                    ForEach(addons.installed.filter { $0.kind == .subtitles }) { addon in Text(addon.name).tag(addon.id) }
-                }.labelsHidden().accessibilityLabel("Filter subtitle provider")
-            }.pickerStyle(.menu).frame(minHeight: 44)
+            Picker("Provider", selection: $providerFilter) {
+                Text("All providers").tag("all")
+                ForEach(addons.installed.filter { $0.kind == .subtitles }) { addon in Text(addon.name).tag(addon.id) }
+            }.pickerStyle(.menu).accessibilityLabel("Filter subtitle provider")
             if !tracks.providerStatuses.isEmpty {
                 Menu {
                     ForEach(tracks.providerStatuses) { status in Text(status.name + " · " + status.label) }
@@ -215,6 +209,36 @@ struct PlaybackPanel: View {
         }
         if let error = tracks.error { Text(error).font(.footnote).foregroundStyle(CloudTheme.cyan) }
     }
+    private var subtitleLanguages: [String] {
+        let values = tracks.embedded.map { $0.language ?? "und" } + pcSubtitles.map { $0.language ?? "und" }
+            + tracks.external.map(\.lang) + tracks.cached.map(\.language)
+        return Set(values.map { TrackLanguage.normalized($0) ?? $0 }).sorted { TrackLanguage.name($0) < TrackLanguage.name($1) }
+    }
+
+    private var technicalContent: some View {
+        let info = player?.technicalInfo() ?? PlaybackTechnicalInfo()
+        let source: [(String, String)] = selectedSource.map { [("Provider", $0.providerLabel), ("Release", $0.releaseLabel)] }
+            ?? [("Release", releaseName)]
+        let subtitle = [("Active track", tracks.selectedSubtitleName)] + info.subtitles.filter { $0.0 != "Track" }
+        return VStack(alignment: .leading, spacing: 18) {
+            technicalSection("Source", source)
+            technicalSection("Video", info.video)
+            technicalSection("Audio", info.audio)
+            technicalSection("Subtitles", subtitle)
+        }
+    }
+
+    @ViewBuilder private func technicalSection(_ title: String, _ rows: [(String, String)]) -> some View {
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.headline)
+                ForEach(rows.indices, id: \.self) { index in
+                    LabeledContent(rows[index].0, value: rows[index].1).font(.footnote)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var subtitleAdjustments: some View {
         if tracks.canAdjustTiming {
             VStack(spacing: 14) {
@@ -234,7 +258,6 @@ struct PlaybackPanel: View {
                 if abs(tracks.timing.rate - 1) > 0.00001 { Text(String(format: "Timing rate %.4f×", tracks.timing.rate)).font(.caption.monospacedDigit()) }
             }.padding(16).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
         }
-        Toggle("Replay five seconds when switching", isOn: $replayOnChange).font(.footnote)
         heading("Appearance", detail: "Applies to subtitles during playback.")
         VStack(alignment: .leading, spacing: 12) {
             Text("Text size · \(Int(subtitleSize))")
@@ -320,20 +343,13 @@ struct PlaybackPanel: View {
         player.play()
     }
 
-    private func replayReadySelection() {
-        guard tab == .subtitles, syncFrame == nil, replayOnChange, !tracks.isLoadingSubtitle,
-              tracks.selectedSubtitle != "off", lastPreviewedSubtitle != tracks.selectedSubtitle,
-              !tracks.subtitleCues.isEmpty || tracks.selectedSubtitle.hasPrefix("embedded:") else { return }
-        lastPreviewedSubtitle = tracks.selectedSubtitle
-        replay(by: -5)
-    }
     private func finishSync() {
         if shouldResumeAfterSync { player?.play() }
         shouldResumeAfterSync = false; syncFrame = nil
     }
     private func resultNumber(_ id: String) -> Int { (tracks.external.firstIndex { $0.id == id } ?? 0) + 1 }
     private func matchesFilter(_ name: String, language: String) -> Bool {
-        (languageFilter == "all" || (TrackLanguage.normalized(language) ?? language) == languageFilter) &&
+        (languageFilter == "all" || !subtitleLanguages.contains(languageFilter) || (TrackLanguage.normalized(language) ?? language) == languageFilter) &&
             (subtitleFilter.isEmpty || (name + " " + TrackLanguage.name(language)).localizedCaseInsensitiveContains(subtitleFilter))
     }
     private func captureFrame(drift: Bool) {

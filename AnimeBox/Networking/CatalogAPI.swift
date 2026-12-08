@@ -21,10 +21,11 @@ actor CatalogAPI {
     private let manifest: URL?
     private let episodeGuide: EpisodeGuide
     private let subtitleAddons: SubtitleAddons
+    private let introDB: IntroDBClient
     private var malIDs: [String: Int] = [:]
     private var details: [String: (Date, AnimeDetail)] = [:]
     private var mappings: [String: EpisodeMetadata] = [:]
-    init(session: URLSession = URLSession(configuration: .ephemeral), manifest: URL? = nil) { self.session = session; self.manifest = manifest; self.episodeGuide = EpisodeGuide(session: session); self.subtitleAddons = SubtitleAddons(session: session) }
+    init(session: URLSession = URLSession(configuration: .ephemeral), manifest: URL? = nil) { self.session = session; self.manifest = manifest; self.episodeGuide = EpisodeGuide(session: session); self.subtitleAddons = SubtitleAddons(session: session); self.introDB = IntroDBClient(session: session) }
 
     func catalog(_ command: CatalogRequest, fields: [String: String] = [:], forceRefresh: Bool = false) async throws -> [Anime] {
         if command == .getAnimeWithDays { return try await airing() }
@@ -197,6 +198,33 @@ actor CatalogAPI {
         return value
     }
 
+    func playbackSegments(epID: String, isMovie: Bool, endpoint: String) async throws -> IntroDBSegments {
+        guard let key = EpisodeKey(epID) else { throw APIError.badResponse }
+        let mapping = try await episodeMetadata(id: String(key.mediaID))
+        let identity: IntroDBIdentity
+        if isMovie || mapping.mappings?.type?.lowercased() == "movie" {
+            guard key.number == 1 else { throw APIError.badResponse }
+            var imdbID: String?
+            if let kitsuID = mapping.mappings?.kitsu_id {
+                imdbID = (try? await subtitleAddons.kitsuMetadata(id: kitsuID, movie: true))?.imdb_id
+            }
+            if imdbID == nil, let imdb = mapping.mappings?.imdb_id,
+               imdb.range(of: #"^tt[0-9]+$"#, options: .regularExpression) != nil {
+                imdbID = imdb
+            }
+            guard let imdbID else { throw APIError.badResponse }
+            identity = .init(imdbID: imdbID)
+        } else {
+            guard let kitsuID = mapping.mappings?.kitsu_id else { throw APIError.badResponse }
+            let metadata = try await subtitleAddons.kitsuMetadata(id: kitsuID)
+            let mapped = try SubtitleAddons.imdbVideoID(key: key, kitsuID: kitsuID, metadata: metadata).split(separator: ":")
+            guard mapped.count == 3, let season = Int(mapped[1]), let episode = Int(mapped[2]) else { throw APIError.badResponse }
+            identity = .init(imdbID: String(mapped[0]), season: season, episode: episode)
+        }
+        try Task.checkCancellation()
+        return try await introDB.segments(for: identity, endpoint: endpoint)
+    }
+
     func playbackSources(epID: String) async throws -> [StreamCandidate] {
         guard manifest != nil || AddonConfiguration.playbackEnabled else { throw APIError.message("AIOStreams is disabled. Enable it in Settings → Add-ons to find playback sources.") }
         guard let key = EpisodeKey(epID) else { throw APIError.message("This episode has no verified source identity.") }
@@ -219,8 +247,9 @@ actor CatalogAPI {
         do {
             let streams = compatibleIdentity(try await client.streams(videoID: identity, manifest: manifest))
             if !streams.isEmpty { return streams }
-        } catch APIError.emptyPlayback {
+        } catch {
             try Task.checkCancellation()
+            guard identity.hasPrefix("kitsu:"), metadata.mappings?.mal_id != nil else { throw error }
         }
         if identity.hasPrefix("kitsu:"), let mal = metadata.mappings?.mal_id {
             let streams = compatibleIdentity(try await client.streams(videoID: "mal:\(mal):\(key.number)", manifest: manifest))

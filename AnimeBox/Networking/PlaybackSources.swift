@@ -16,7 +16,7 @@ struct EpisodeKey: Hashable, Sendable, CustomStringConvertible {
 }
 
 struct EpisodeMetadata: Decodable {
-    struct Mapping: Decodable { var anilist_id: Int?; var kitsu_id: Int?; var mal_id: Int?; var type: String? }
+    struct Mapping: Decodable { var anilist_id: Int?; var kitsu_id: Int?; var mal_id: Int?; var type: String?; var imdb_id: String? = nil }
     struct Item: Decodable {
         // ani.zip includes null values for untranslated titles.
         var title: [String: String?]?
@@ -78,6 +78,17 @@ struct StreamCandidate: Identifiable, Hashable, Sendable {
     var filename: String? = nil
     var videoHash: String? = nil
     var videoSize: Int64? = nil
+    var providerName: String? = nil
+    var providerDescription: String? = nil
+
+    var providerLabel: String {
+        providerName?.split(whereSeparator: \.isNewline).first.map(String.init) ?? "AIOStreams"
+    }
+    var releaseLabel: String { filename ?? providerDescription ?? (title.isEmpty ? "Direct video" : title) }
+    var qualityLabel: String? {
+        let value = [providerName, providerDescription, filename, title].compactMap { $0 }.joined(separator: " ")
+        return value.range(of: #"(?i)\b(?:2160p|1440p|1080[pi]|720p|576p|480p|360p|4k|8k)\b"#, options: .regularExpression).map { String(value[$0]) }
+    }
     var cacheKey: String {
         let value = (url.host ?? "") + url.path + title
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -161,7 +172,7 @@ struct AIOStreamsClient {
         let streams = response.streams.compactMap { row -> StreamCandidate? in
             guard let value = row.url, let url = URL(string: value), url.scheme == "https", url.host != nil, seen.insert(url).inserted else { return nil }
             return StreamCandidate(url: url, title: [row.name, row.description ?? row.title].compactMap { $0 }.joined(separator: " · "),
-                subtitles: (row.subtitles ?? []).filter { $0.url.scheme == "https" }, headers: row.behaviorHints?.proxyHeaders?.request ?? [:], filename: row.behaviorHints?.filename, videoHash: row.behaviorHints?.videoHash, videoSize: row.behaviorHints?.videoSize)
+                subtitles: (row.subtitles ?? []).filter { $0.url.scheme == "https" }, headers: row.behaviorHints?.proxyHeaders?.request ?? [:], filename: row.behaviorHints?.filename, videoHash: row.behaviorHints?.videoHash, videoSize: row.behaviorHints?.videoSize, providerName: row.name, providerDescription: row.description ?? row.title)
         }
         guard !streams.isEmpty else { throw APIError.emptyPlayback }
         let preferred = PlaybackPreferences.audioLanguage()

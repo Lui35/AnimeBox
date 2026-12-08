@@ -53,15 +53,7 @@ actor SubtitleAddons {
         // Anime-only titles without an IMDb mapping can still use their verified Kitsu ID.
         if supportsIMDb {
             do {
-                let metadata: KitsuMeta
-                if let saved = kitsu[kitsuID] { metadata = saved }
-                else {
-                    struct Shape: Decodable { var meta: KitsuMeta }
-                    let endpoint = URL(string: "https://anime-kitsu.strem.fun/meta/series/kitsu:\(kitsuID).json")!
-                    let value: Shape = try await read(endpoint)
-                    guard value.meta.id == "kitsu:\(kitsuID)" else { throw APIError.badResponse }
-                    metadata = value.meta; kitsu[kitsuID] = metadata
-                }
+                let metadata = try await kitsuMetadata(id: kitsuID)
                 let imdbID = try Self.imdbVideoID(key: key, kitsuID: kitsuID, metadata: metadata)
                 if let prefixes = manifest.prefixes, !prefixes.isEmpty, !prefixes.contains(where: { imdbID.hasPrefix($0) }) {
                     throw APIError.message("This subtitle addon does not support the episode’s identifier.")
@@ -171,10 +163,22 @@ actor SubtitleAddons {
         return source
     }
 
+    func kitsuMetadata(id: Int, movie: Bool = false) async throws -> KitsuMeta {
+        if !movie, let cached = kitsu[id] { return cached }
+        struct Shape: Decodable { var meta: KitsuMeta }
+        let type = movie ? "movie" : "series"
+        let endpoint = URL(string: "https://anime-kitsu.strem.fun/meta/\(type)/kitsu:\(id).json")!
+        let result: Shape = try await read(endpoint)
+        guard result.meta.id == "kitsu:\(id)" else { throw APIError.badResponse }
+        if !movie { kitsu[id] = result.meta }
+        return result.meta
+    }
+
     static func imdbVideoID(key: EpisodeKey, kitsuID: Int, metadata: KitsuMeta) throws -> String {
         guard metadata.id == "kitsu:\(kitsuID)", let imdb = metadata.imdb_id,
               imdb.range(of: #"^tt[0-9]+$"#, options: .regularExpression) != nil,
-              let video = metadata.videos?.first(where: { $0.id == "kitsu:\(kitsuID):\(key.number)" }),
+              let matches = metadata.videos?.filter({ $0.id == "kitsu:\(kitsuID):\(key.number)" }),
+              matches.count == 1, let video = matches.first,
               let season = video.imdbSeason, let episode = video.imdbEpisode, season > 0, episode > 0 else {
             // TVDB season numbering is not interchangeable with IMDb (e.g. Black Clover).
             throw APIError.message("No verified IMDb season and episode mapping is available for subtitles.")

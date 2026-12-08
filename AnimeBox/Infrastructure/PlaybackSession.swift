@@ -7,6 +7,13 @@ struct PlaybackMediaTrack: Identifiable, Equatable {
     let id: Int
     let displayName: String
     let language: String?
+    var codec: String? = nil
+}
+
+struct PlaybackTechnicalInfo {
+    var video: [(String, String)] = []
+    var audio: [(String, String)] = []
+    var subtitles: [(String, String)] = []
 }
 
 @MainActor
@@ -27,6 +34,8 @@ final class PlaybackSession: ObservableObject {
     private(set) var audio: [PlaybackMediaTrack] = []
     private(set) var subtitles: [PlaybackMediaTrack] = []
     private(set) var presentationSize = CGSize.zero
+    private(set) var chapters: [PlaybackChapter] = []
+    private var styledSubtitle: URL?
     private(set) var error: String?
     var onTime: ((Double) -> Void)?
     var onStateChange: ((State) -> Void)?
@@ -50,7 +59,7 @@ final class PlaybackSession: ObservableObject {
         let options = [
             "config": "no", "terminal": "no", "msg-level": "all=no", "vo": videoView == nil ? "null" : "libmpv",
             "pause": "yes", "keep-open": "yes", "network-timeout": "12", "demuxer-readahead-secs": "5",
-            "sid": "no", "alang": "ja,jpn,japanese", "audio-spdif": "", "ytdl": "no"
+            "sid": "no", "sub-ass-override": "no", "alang": "ja,jpn,japanese", "audio-spdif": "", "ytdl": "no"
         ]
         for (key, value) in options { mpv_set_option_string(handle, key, value) }
         #if targetEnvironment(simulator)
@@ -71,7 +80,10 @@ final class PlaybackSession: ObservableObject {
             }
             try setRequestHeaders(fields, on: handle)
         }
-        if start.isFinite, start >= 3 { mpv_set_option_string(handle, "start", String(start)) }
+        if start.isFinite, start > 0 {
+            position = start
+            mpv_set_option_string(handle, "start", String(start))
+        }
         guard mpv_initialize(handle) >= 0 else { throw PlaybackError.initialize }
         if let videoView, !videoView.attach(handle) { throw PlaybackError.render }
         set("speed", String(speed))
@@ -91,9 +103,25 @@ final class PlaybackSession: ObservableObject {
     }
 
     private func setRequestHeaders(_ fields: [String], on handle: OpaquePointer) throws {
-        // mpv's escaped string list accepts a length-prefixed element, including commas in headers.
-        let list = fields.map { "%\($0.utf8.count)%\($0)" }.joined(separator: ",")
-        guard mpv_set_option_string(handle, "http-header-fields", list) >= 0 else { throw PlaybackError.headers }
+        let strings = fields.map { strdup($0) }
+        defer { strings.forEach { free($0) } }
+        guard strings.allSatisfy({ $0 != nil }) else { throw PlaybackError.headers }
+        var values = strings.map { string -> mpv_node in
+            var node = mpv_node()
+            node.format = MPV_FORMAT_STRING
+            node.u.string = string
+            return node
+        }
+        let status = values.withUnsafeMutableBufferPointer { buffer in
+            var list = mpv_node_list(num: Int32(buffer.count), values: buffer.baseAddress, keys: nil)
+            return withUnsafeMutablePointer(to: &list) { pointer in
+                var node = mpv_node()
+                node.format = MPV_FORMAT_NODE_ARRAY
+                node.u.list = pointer
+                return mpv_set_option(handle, "http-header-fields", MPV_FORMAT_NODE, &node)
+            }
+        }
+        guard status >= 0 else { throw PlaybackError.headers }
     }
 
     func play() {
@@ -115,15 +143,72 @@ final class PlaybackSession: ObservableObject {
     }
 
     func selectAudio(_ id: Int) { set("aid", String(id)) }
-    func selectSubtitle(_ id: Int?) { set("sid", id.map(String.init) ?? "no") }
+    func selectSubtitle(_ id: Int?) {
+        removeStyledSubtitle()
+        set("sid", id.map(String.init) ?? "no")
+    }
+
+    func selectStyledSubtitle(_ script: String, title: String, language: String) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ass")
+        try script.write(to: url, atomically: true, encoding: .utf8)
+        removeStyledSubtitle()
+        guard command(["sub-add", url.path, "select", title, language], synchronous: true) >= 0 else {
+            try? FileManager.default.removeItem(at: url)
+            throw APIError.message("The video engine could not open this styled subtitle.")
+        }
+        styledSubtitle = url
+    }
+
+    private func removeStyledSubtitle() {
+        guard let url = styledSubtitle else { return }
+        for index in 0..<Int(number("track-list/count")) {
+            let key = "track-list/\(index)/"
+            if property(key + "external-filename") == url.path, let id = property(key + "id") {
+                _ = command(["sub-remove", id], synchronous: true)
+                break
+            }
+        }
+        try? FileManager.default.removeItem(at: url)
+        styledSubtitle = nil
+    }
+
+    func technicalInfo() -> PlaybackTechnicalInfo {
+        func rows(_ fields: [(String, String?)]) -> [(String, String)] {
+            fields.compactMap { label, value in
+                guard let value, !value.isEmpty, value != "no" else { return nil }
+                return (label, value)
+            }
+        }
+        func format(_ key: String, _ unit: String, scale: Double = 1) -> String? {
+            let value = number(key)
+            guard value > 0 else { return nil }
+            return (value / scale).formatted(.number.precision(.fractionLength(0...2))) + " " + unit
+        }
+        let width = Int(number("video-params/w")), height = Int(number("video-params/h"))
+        let resolution = width > 0 && height > 0 ? "\(width) × \(height)" : nil
+        func track(_ prefix: String) -> String? {
+            property(prefix + "title") ?? property(prefix + "lang").map(TrackLanguage.name)
+        }
+        let audio = "current-tracks/audio/"
+        let sub = "current-tracks/sub/"
+        return .init(
+            video: rows([("Resolution", resolution), ("Codec", property("video-codec")),
+                         ("Frame rate", format("container-fps", "fps")), ("Bitrate", format("video-bitrate", "Mbps", scale: 1_000_000))]),
+            audio: rows([("Track", track(audio)), ("Codec", property(audio + "codec")),
+                         ("Bitrate", format("audio-bitrate", "kbps", scale: 1000)), ("Channels", property("audio-params/channels")),
+                         ("Sample rate", format("audio-params/samplerate", "Hz"))]),
+            subtitles: rows([("Track", track(sub)), ("Codec", property(sub + "codec"))]))
+    }
     func setSubtitleDelay(_ seconds: Double) { set("sub-delay", String(seconds)) }
     var selectedAudioID: Int? { property("aid").flatMap(Int.init) }
     var embeddedSubtitleText: String? { property("sub-text") }
     var hasDecodedAudio: Bool { number("audio-out-params/samplerate") > 0 }
 
-    func updateVideoAppearance(fill: Bool, textSize: Double, position: Double, alignment: String) {
+    func updateVideoAppearance(fill: Bool, textSize: Double, position: Double, alignment: String, background: Double) {
+        let alpha = Int((min(1, max(0, background)) * 255).rounded())
         let settings = ["panscan": fill ? "1" : "0", "sub-scale": String(textSize / 20),
-                        "sub-pos": String(position * 100), "sub-align-x": alignment]
+                        "sub-pos": String(position * 100), "sub-align-x": alignment,
+                        "sub-back-color": String(format: "#%02X000000", alpha)]
         for (key, value) in settings where appearance[key] != value { set(key, value) }
         appearance = settings
     }
@@ -132,6 +217,7 @@ final class PlaybackSession: ObservableObject {
         pollTask?.cancel()
         pollTask = nil
         onTime = nil; onStateChange = nil; onBuffering = nil
+        removeStyledSubtitle()
         videoView?.detach()
         if let engine {
             self.engine = nil
@@ -155,6 +241,11 @@ final class PlaybackSession: ObservableObject {
                     return
                 }
                 duration = number("duration")
+                chapters = (0..<Int(number("chapter-list/count"))).compactMap { index in
+                    let key = "chapter-list/\(index)/"
+                    guard let time = property(key + "time").flatMap(Double.init), time.isFinite else { return nil }
+                    return PlaybackChapter(title: property(key + "title") ?? "", start: time)
+                }
                 changeState(.ready)
                 guard self.engine == engine else { return }
             case MPV_EVENT_END_FILE:
@@ -194,7 +285,7 @@ final class PlaybackSession: ObservableObject {
             let language = property(key + "lang")
             let title = property(key + "title")
             let display = title ?? language.map(TrackLanguage.name) ?? "Track \(id)"
-            return .init(id: id, displayName: display, language: language)
+            return .init(id: id, displayName: display, language: language, codec: property(key + "codec"))
         }
     }
 
@@ -225,12 +316,13 @@ final class PlaybackSession: ObservableObject {
         mpv_set_property_string(engine, key, value)
     }
 
-    private func command(_ args: [String]) {
-        guard let engine else { return }
+    @discardableResult private func command(_ args: [String], synchronous: Bool = false) -> Int32 {
+        guard let engine else { return -1 }
         let allocated = args.map { strdup($0) }
         defer { allocated.forEach { free($0) } }
         var raw = allocated.map { $0.map { UnsafePointer($0) } } + [nil]
-        mpv_command_async(engine, 0, &raw)
+        if synchronous { return mpv_command(engine, &raw) }
+        return mpv_command_async(engine, 0, &raw)
     }
 
     enum PlaybackError: LocalizedError {
@@ -251,6 +343,7 @@ struct PlaybackSurface: UIViewRepresentable {
     @AppStorage("playback.subtitleSize") private var size = 20.0
     @AppStorage("playback.subtitlePosition") private var position = 0.9
     @AppStorage("playback.subtitleAlignment") private var alignment = "center"
+    @AppStorage("playback.subtitleBackgroundOpacity") private var subtitleBackground = 0.0
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
@@ -270,7 +363,7 @@ struct PlaybackSurface: UIViewRepresentable {
             host.addSubview(video)
             video.setNeedsFrame()
         }
-        player.updateVideoAppearance(fill: fit == "fill", textSize: size, position: position, alignment: alignment)
+        player.updateVideoAppearance(fill: fit == "fill", textSize: size, position: position, alignment: alignment, background: subtitleBackground)
     }
 }
 

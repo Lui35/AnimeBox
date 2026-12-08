@@ -67,13 +67,29 @@ def main(intro_ui=False, tracks_ui=False, matroska=False, opus=False, language_d
             def log_message(self, *_): pass
 
             def do_GET(self):
-                if self.path == '/sample.mp4':
-                    body = fixture.read_bytes()
-                    self.send_response(200)
+                if self.path.split('?', 1)[0] == '/sample.mp4':
+                    if '?' in self.path and self.headers.get('X-AnimeBox-Fixture') != 'selected, alternate':
+                        print('Protected test media rejected a missing or malformed header.', flush=True)
+                        self.send_error(403)
+                        return
+                    content = fixture.read_bytes()
+                    size = len(content)
+                    requested = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', ''))
+                    start = int(requested[1]) if requested else 0
+                    end = min(size - 1, int(requested[2])) if requested and requested[2] else size - 1
+                    if start >= size or end < start:
+                        self.send_error(416)
+                        return
+                    body = content[start:end + 1]
+                    self.send_response(206 if requested else 200)
                     self.send_header('Content-Type', 'video/x-matroska' if matroska else 'video/mp4')
                     self.send_header('Content-Length', str(len(body)))
+                    self.send_header('Accept-Ranges', 'bytes')
+                    if requested:
+                        self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
                     self.end_headers()
-                    self.wfile.write(body)
+                    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                        self.wfile.write(body)
                     return
                 if self.path != '/pairing':
                     self.send_error(404)

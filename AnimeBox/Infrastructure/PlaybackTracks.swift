@@ -39,7 +39,7 @@ enum TimedSubtitles {
     }
 }
 
-struct CachedSubtitle: Codable, Identifiable { var id: String; var language: String; var cues: [SubtitleCue]; var releaseKey: String? = nil; var name: String? = nil; var match: SubtitleMatch? = nil; var providerID: String? = nil; var providerName: String? = nil }
+struct CachedSubtitle: Codable, Identifiable { var id: String; var language: String; var cues: [SubtitleCue]; var releaseKey: String? = nil; var name: String? = nil; var match: SubtitleMatch? = nil; var providerID: String? = nil; var providerName: String? = nil; var styledScript: String? = nil }
 enum SubtitleCache {
     static func location(_ episodeID: String) -> URL {
         let key = SHA256.hash(data: Data(episodeID.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -51,11 +51,15 @@ enum SubtitleCache {
     }
     static func fetch(_ track: StreamSubtitle, episodeID: String, releaseKey: String? = nil, session: URLSession = URLSession(configuration: .ephemeral)) async throws -> CachedSubtitle {
         var request = URLRequest(url: track.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("text/vtt, application/x-subrip, text/plain", forHTTPHeaderField: "Accept")
+        request.setValue("text/vtt, application/x-subrip, text/x-ssa, text/plain", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
         try CatalogAPI.validate(response)
         guard data.count <= 4 * 1024 * 1024, let text = String(data: data, encoding: .utf8) else { throw APIError.message("Subtitle is too large or is not UTF-8 text.") }
-        let cached = CachedSubtitle(id: track.id, language: track.lang, cues: try TimedSubtitles.parse(text), releaseKey: releaseKey, name: track.name, match: track.match, providerID: track.providerID, providerName: track.providerName)
+        let styledScript = text.localizedCaseInsensitiveContains("[Script Info]") && text.localizedCaseInsensitiveContains("[Events]") ? text : nil
+        let cues = styledScript == nil ? try TimedSubtitles.parse(text) : []
+        let cached = CachedSubtitle(id: track.id, language: track.lang, cues: cues, releaseKey: releaseKey,
+                                    name: track.name, match: track.match, providerID: track.providerID,
+                                    providerName: track.providerName, styledScript: styledScript)
         var saved = load(episodeID).filter { $0.id != cached.id || $0.releaseKey != releaseKey }; saved.append(cached)
         let url = location(episodeID)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -89,6 +93,7 @@ final class PlaybackTracks: ObservableObject {
     private weak var player: PlaybackSession?
     private var requestedAudio: PlaybackMediaTrack?
     private var requestedSubtitle: PlaybackMediaTrack?
+    private var usesNativeSubtitle = false
     private var cues: [SubtitleCue] = []
     private var episodeID = ""
     private var releaseKey: String?
@@ -209,6 +214,7 @@ final class PlaybackTracks: ObservableObject {
         syncAnchor = nil; isLoadingSubtitle = false
         userChoseSubtitle = userChoseSubtitle || userInitiated
         requestedSubtitle = option
+        usesNativeSubtitle = true
         selectedSubtitle = "embedded:" + option.displayName
         restoreTiming()
         player?.setSubtitleDelay(timing.offset)
@@ -218,10 +224,15 @@ final class PlaybackTracks: ObservableObject {
     func selectCached(_ value: CachedSubtitle, userInitiated: Bool = true) {
         guard value.releaseKey == releaseKey else { error = "These subtitles belong to another playback release."; return }
         off(userInitiated: false); userChoseSubtitle = userChoseSubtitle || userInitiated
-        cues = value.cues; subtitleCues = value.cues; selectedSubtitle = value.id
-        if !cached.contains(where: { $0.id == value.id }) { cached.append(value) }
-        restoreTiming(); refreshText()
-        if userInitiated { rememberSelection(value.id) }
+        selectedSubtitle = value.id
+        do {
+            try activate(value)
+            if !cached.contains(where: { $0.id == value.id }) { cached.append(value) }
+            if userInitiated { rememberSelection(value.id) }
+        } catch {
+            off(userInitiated: false)
+            self.error = "Could not open this styled subtitle."
+        }
     }
     func selectExternal(_ value: StreamSubtitle, userInitiated: Bool = true) {
         off(userInitiated: false); userChoseSubtitle = userChoseSubtitle || userInitiated; selectedSubtitle = value.id
@@ -231,29 +242,49 @@ final class PlaybackTracks: ObservableObject {
             do {
                 let result = try await SubtitleCache.fetch(value, episodeID: id, releaseKey: key, session: subtitleSession)
                 guard !Task.isCancelled, revision == currentRevision else { return }
-                cues = result.cues; subtitleCues = result.cues; cached = SubtitleCache.load(id).filter { $0.releaseKey == key }
-                isLoadingSubtitle = false; restoreTiming(); refreshText()
+                try activate(result)
+                cached = SubtitleCache.load(id).filter { $0.releaseKey == key }
+                isLoadingSubtitle = false
                 if userInitiated { rememberSelection(value.id) }
             } catch {
                 guard !Task.isCancelled, revision == currentRevision else { return }
+                off(userInitiated: false)
                 self.error = "Could not load subtitles. Choose another track or subtitle release."
-                isLoadingSubtitle = false
             }
         }
     }
+    private func activate(_ subtitle: CachedSubtitle) throws {
+        if let script = subtitle.styledScript {
+            try player?.selectStyledSubtitle(script, title: subtitle.name ?? TrackLanguage.name(subtitle.language), language: subtitle.language)
+            usesNativeSubtitle = true
+        }
+        cues = subtitle.cues
+        subtitleCues = subtitle.cues
+        restoreTiming()
+        if usesNativeSubtitle { player?.setSubtitleDelay(timing.offset) }
+        refreshText()
+    }
+
     func off(userInitiated: Bool = true) {
         selectionTask?.cancel(); cues = []; subtitleCues = []; text = ""; error = nil; selectedSubtitle = "off"
         timing = .init(); syncAnchor = nil; isLoadingSubtitle = false
         userChoseSubtitle = userChoseSubtitle || userInitiated
         if userInitiated { rememberSelection("off") }
         requestedSubtitle = nil
+        usesNativeSubtitle = false
         player?.selectSubtitle(nil)
         player?.setSubtitleDelay(0)
     }
-    var canAdjustTiming: Bool { !subtitleCues.isEmpty || requestedSubtitle != nil }
+    var canAdjustTiming: Bool { !subtitleCues.isEmpty || usesNativeSubtitle }
     private func rememberSelection(_ id: String) {
         savedSelection = id
         SubtitleTimingStore.select(id, episode: episodeID, release: releaseKey)
+    }
+    var activeSubtitleLanguage: String? {
+        let language = requestedSubtitle?.language
+            ?? external.first(where: { $0.id == selectedSubtitle })?.lang
+            ?? cached.first(where: { $0.id == selectedSubtitle })?.language
+        return language.map { TrackLanguage.normalized($0) ?? $0 }
     }
     var selectedSubtitleName: String {
         if selectedSubtitle == "off" { return "Off" }
@@ -291,7 +322,7 @@ final class PlaybackTracks: ObservableObject {
         guard value.isValid else { return }
         timing = value; error = nil
         SubtitleTimingStore.save(value, episode: episodeID, release: releaseKey, subtitle: selectedSubtitle)
-        if requestedSubtitle != nil { player?.setSubtitleDelay(value.offset) }
+        if usesNativeSubtitle { player?.setSubtitleDelay(value.offset) }
         refreshText()
     }
     func refreshText(at seconds: Double? = nil) {

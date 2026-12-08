@@ -99,6 +99,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage("playback.subtitleBackgroundOpacity") private var subtitleBackgroundOpacity = 0.0
     @AppStorage("playback.skipFillerEpisodes") private var skipFillerEpisodes = true
     @AppStorage("playback.introSkip.enabled") private var introSkipEnabled = true
+    @AppStorage("playback.introDB.endpoint") private var introDBEndpoint = IntroDBClient.defaultEndpoint
     @AppStorage("playback.fullscreen.showToolsOnTap") private var showToolsOnTap = false
     @AppStorage("playback.fullscreen.controlsTimeout") private var controlsTimeout = 3
     @AppStorage("playback.seekInterval") private var seekInterval = 15
@@ -135,7 +136,12 @@ private struct PlaybackSettingsView: View {
                 SubtitleBackgroundSlider(opacity: $subtitleBackgroundOpacity)
             }
             Section("Episodes") {
-                Toggle("Show Skip intro", isOn: $introSkipEnabled)
+                Toggle("Show recap, intro and credits buttons", isOn: $introSkipEnabled)
+                TextField("IntroDB endpoint", text: $introDBEndpoint)
+                    .textContentType(.URL).keyboardType(.URL)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Reset IntroDB endpoint") { introDBEndpoint = IntroDBClient.defaultEndpoint }
+                    .disabled(introDBEndpoint == IntroDBClient.defaultEndpoint)
                 Toggle("Skip filler on tap", isOn: $skipFillerEpisodes)
             }
             Section {
